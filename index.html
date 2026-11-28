@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Kordinasi Pantauan Lintas</title>
+    <meta
+      name="description"
+      content="Platform koordinasi komunitas untuk pendataan anggota, pantauan perjalanan GPS real-time, notifikasi darurat SOS, chat terenkripsi E2EE, pasar komunitas 2-arah, dan dasbor admin."
+    />
+    <meta property="og:title" content="Kordinasi Pantauan Lintas" />
+    <meta
+      property="og:description"
+      content="Platform koordinasi komunitas untuk pendataan anggota, pantauan perjalanan GPS real-time, notifikasi darurat SOS, chat terenkripsi E2EE, pasar komunitas 2-arah, dan dasbor admin."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#09090B" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Pantauan" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/png" href="/logo-kpl.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Outfit:wght@500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body class="bg-white text-[#09090B] dark:bg-[#09090B] dark:text-white antialiased selection:bg-[#EF1010] selection:text-white">
+    <div id="root"></div>
+    <script>
+      const firebaseConfig = {
+        apiKey: "AIzaSyBM5s3qUVWZQKjI6ZfGuw-KTTJhidMx3Yw",
+        authDomain: "jrzdigital-cd4e0.firebaseapp.com",
+        databaseURL: "https://jrzdigital-cd4e0-default-rtdb.asia-southeast1.firebasedatabase.app",
+        projectId: "jrzdigital-cd4e0",
+        storageBucket: "jrzdigital-cd4e0.firebasestorage.app",
+        messagingSenderId: "864510862543",
+        appId: "1:864510862543:web:da379a9d93ecd4ed1683ba",
+        measurementId: "G-KVC3Z6D5KY"
+      };
+      window.firebaseConfig = firebaseConfig;
+    </script>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

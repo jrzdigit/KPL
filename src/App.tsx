@@ -1,0 +1,1313 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CloudOff,
+  Compass,
+  LogIn,
+  LogOut,
+  MapPin,
+  MessageSquare,
+  Radio,
+  Settings,
+  ShieldAlert,
+  ShieldCheck,
+  ShoppingBag,
+  Users,
+  X,
+} from 'lucide-react';
+import {
+  ChatMessage,
+  DailyActivityLog,
+  LanguageCode,
+  Member,
+  MemberRole,
+  OfflineQueueItem,
+  Order,
+  OrderStage,
+  PaymentMethod,
+  Product,
+  ProductCategory,
+  PushToast,
+  SosAlert,
+  SosCategory,
+  ThirdPartyIntegration,
+  WalletTransaction,
+} from './types';
+import { TRANSLATIONS } from './i18n/translations';
+import { encryptChannelMessage, generateIdentityFingerprint } from './lib/crypto';
+import {
+  clearOfflineQueue,
+  enqueueOfflineAction,
+  getOfflineQueue,
+  loadOfflineSnapshot,
+  saveOfflineSnapshot,
+  useOnlineStatus,
+} from './lib/offlineSync';
+import { LiveGpsMap } from './components/LiveGpsMap';
+import { SosModal } from './components/SosModal';
+import { MarketplaceView } from './components/MarketplaceView';
+import { EncryptedChatView } from './components/EncryptedChatView';
+import { MembersView } from './components/MembersView';
+import { AnalyticsReportView } from './components/AnalyticsReportView';
+import { AdminDashboardView } from './components/AdminDashboardView';
+import { SettingsView } from './components/SettingsView';
+import { AuthModal } from './components/AuthModal';
+
+type NavTab = 'map' | 'market' | 'chat' | 'members' | 'analytics' | 'admin' | 'settings';
+
+export default function App() {
+  const isOnline = useOnlineStatus();
+
+  const [activeTab, setActiveTab] = useState<NavTab>('map');
+  const [darkMode, setDarkMode] = useState<boolean>(false);
+  const [lang, setLang] = useState<LanguageCode>('id');
+  const t = TRANSLATIONS[lang];
+
+  // Google Maps Platform Quota Exceeded state (Tier 1 & 2 defense)
+  const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
+  const [mapsApiKey, setMapsApiKey] = useState<string>(
+    import.meta.env.VITE_GOOGLE_MAPS_API_KEY || ''
+  );
+
+  // Auth token strictly in React memory (never localStorage/sessionStorage)
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [currentUser, setCurrentUser] = useState<Member | null>(null);
+  const [adminClaimed, setAdminClaimed] = useState<boolean>(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+
+  // Core Domain State
+  const [members, setMembers] = useState<Member[]>([]);
+  const [sosAlerts, setSosAlerts] = useState<SosAlert[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [transactions, setTransactions] = useState<WalletTransaction[]>([]);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [dailyLogs, setDailyLogs] = useState<DailyActivityLog[]>([]);
+  const [integrations, setIntegrations] = useState<ThirdPartyIntegration[]>([]);
+  const [salesSeries, setSalesSeries] = useState<
+    { month: string; revenue: number; orders: number; trips: number }[]
+  >([]);
+
+  const [activeChatChannel, setActiveChatChannel] = useState<string>('umum');
+  const [e2eeFingerprint, setE2eeFingerprint] = useState<string>('Membuat kunci...');
+  const [sosModalOpen, setSosModalOpen] = useState(false);
+  const [sosHudOpen, setSosHudOpen] = useState(false);
+  const [compassOpen, setCompassOpen] = useState(false);
+  const [isSharingGps, setIsSharingGps] = useState(false);
+  const [pushEnabled, setPushEnabled] = useState(
+    typeof Notification !== 'undefined' && Notification.permission === 'granted'
+  );
+  const [toasts, setToasts] = useState<PushToast[]>([]);
+  const [offlineQueue, setOfflineQueue] = useState<OfflineQueueItem[]>(() => getOfflineQueue());
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [wsConnected, setWsConnected] = useState(false);
+  const [loadingInitial, setLoadingInitial] = useState(true);
+
+  const geoWatchIdRef = useRef<number | null>(null);
+  const wsRef = useRef<WebSocket | null>(null);
+
+  // Sync dark mode class on <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    if (darkMode) {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+  }, [darkMode]);
+
+  // Listen for Google Maps quota exceeded event
+  useEffect(() => {
+    const handler = () => setGmpQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', handler);
+    return () => window.removeEventListener('gmp-quota-exceeded', handler);
+  }, []);
+
+  // Generate Web Crypto ECDH P-256 E2EE identity fingerprint on mount
+  useEffect(() => {
+    generateIdentityFingerprint().then((res) => {
+      setE2eeFingerprint(res.fingerprint);
+    });
+  }, []);
+
+  const pushToast = useCallback(
+    (title: string, body: string, variant: PushToast['variant'] = 'info') => {
+      const id = `toast-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+      setToasts((prev) => [{ id, title, body, variant, createdAt: new Date().toISOString() }, ...prev].slice(0, 4));
+      if (
+        typeof Notification !== 'undefined' &&
+        Notification.permission === 'granted' &&
+        (variant === 'sos' || variant === 'order')
+      ) {
+        try {
+          new Notification(title, { body, icon: '/pwa-192x192.png' });
+        } catch {
+          // Ignore notification errors in restricted contexts
+        }
+      }
+      setTimeout(() => {
+        setToasts((prev) => prev.filter((item) => item.id !== id));
+      }, 7000);
+    },
+    []
+  );
+
+  const requestPushPermission = async () => {
+    if (typeof Notification === 'undefined') {
+      pushToast('Notifikasi', 'Browser ini mendukung notifikasi langsung di layar aplikasi.', 'info');
+      return;
+    }
+    const result = await Notification.requestPermission();
+    setPushEnabled(result === 'granted');
+    pushToast(
+      'Notifikasi Push',
+      result === 'granted'
+        ? 'Notifikasi real-time SOS dan status pesanan telah diaktifkan.'
+        : 'Notifikasi browser belum diizinkan; peringatan tetap tampil di aplikasi.',
+      'info'
+    );
+  };
+
+  const apiFetch = useCallback(
+    async (url: string, options: RequestInit = {}, overrideToken?: string | null) => {
+      const token = overrideToken !== undefined ? overrideToken : authToken;
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        ...(options.headers as Record<string, string>),
+      };
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+      const res = await fetch(url, { ...options, headers });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Permintaan gagal (${res.status})`);
+      }
+      return data;
+    },
+    [authToken]
+  );
+
+  const loadBootstrap = useCallback(
+    async (tokenToUse?: string | null) => {
+      try {
+        const cfg = await fetch('/api/public-config').then((r) => r.json());
+        if (cfg.mapsApiKey) {
+          setMapsApiKey(cfg.mapsApiKey);
+        }
+        setAdminClaimed(Boolean(cfg.adminClaimed));
+
+        const data = await apiFetch('/api/bootstrap', {}, tokenToUse);
+        setAdminClaimed(Boolean(data.adminClaimed));
+        setMembers(data.members || []);
+        setSosAlerts(data.sosAlerts || []);
+        setProducts(data.products || []);
+        setOrders(data.orders || []);
+        setTransactions(data.transactions || []);
+        setChatMessages(data.chatMessages || []);
+        setDailyLogs(data.dailyLogs || []);
+        setIntegrations(data.integrations || []);
+        setSalesSeries(data.salesMonthlySeries || []);
+
+        saveOfflineSnapshot(data);
+      } catch {
+        const cached = loadOfflineSnapshot<any>();
+        if (cached?.data) {
+          setMembers(cached.data.members || []);
+          setSosAlerts(cached.data.sosAlerts || []);
+          setProducts(cached.data.products || []);
+          setOrders(cached.data.orders || []);
+          setTransactions(cached.data.transactions || []);
+          setChatMessages(cached.data.chatMessages || []);
+          setDailyLogs(cached.data.dailyLogs || []);
+          setSalesSeries(cached.data.salesMonthlySeries || []);
+        }
+      } finally {
+        setLoadingInitial(false);
+      }
+    },
+    [apiFetch]
+  );
+
+  // Initial public config fetch (members must log in or register on entry)
+  useEffect(() => {
+    let mounted = true;
+    const init = async () => {
+      try {
+        const cfg = await fetch('/api/public-config').then((r) => r.json());
+        if (!mounted) return;
+        if (cfg.mapsApiKey) {
+          setMapsApiKey(cfg.mapsApiKey);
+        }
+        setAdminClaimed(Boolean(cfg.adminClaimed));
+      } catch {
+        // Offline or unreachable at startup
+      } finally {
+        if (mounted) {
+          setLoadingInitial(false);
+        }
+      }
+    };
+    init();
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  // WebSocket Real-time Connection (authenticated via initial JSON auth frame)
+  useEffect(() => {
+    if (!isOnline || !authToken) {
+      setWsConnected(false);
+      return;
+    }
+
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${protocol}//${window.location.host}/ws`;
+    let socket: WebSocket;
+    let reconnectTimer: number | undefined;
+    let disposed = false;
+
+    const connect = () => {
+      if (disposed) return;
+      socket = new WebSocket(wsUrl);
+      wsRef.current = socket;
+
+      socket.onopen = () => {
+        socket.send(JSON.stringify({ type: 'auth', token: authToken }));
+        setWsConnected(true);
+      };
+      socket.onclose = () => {
+        setWsConnected(false);
+        if (!disposed) {
+          reconnectTimer = window.setTimeout(connect, 3000);
+        }
+      };
+      socket.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data) as { event: string; data: any };
+          switch (msg.event) {
+            case 'gps:updated':
+            case 'member:updated': {
+              const updated = msg.data as Member;
+              setMembers((prev) => prev.map((m) => (m.id === updated.id ? { ...m, ...updated } : m)));
+              setCurrentUser((prev) => (prev && prev.id === updated.id ? { ...prev, ...updated } : prev));
+              break;
+            }
+            case 'member:created': {
+              const created = msg.data as Member;
+              setMembers((prev) => (prev.some((m) => m.id === created.id) ? prev : [...prev, created]));
+              break;
+            }
+            case 'sos:created': {
+              const alert = msg.data as SosAlert;
+              setSosAlerts((prev) =>
+                prev.some((s) => s.id === alert.id) ? prev : [alert, ...prev]
+              );
+              pushToast(
+                `DARURAT SOS · ${alert.callsign}`,
+                `${alert.memberName}: ${alert.message}`,
+                'sos'
+              );
+              break;
+            }
+            case 'sos:updated': {
+              const alert = msg.data as SosAlert;
+              setSosAlerts((prev) => prev.map((s) => (s.id === alert.id ? alert : s)));
+              break;
+            }
+            case 'chat:message': {
+              const chat = msg.data as ChatMessage;
+              setChatMessages((prev) =>
+                prev.some((c) => c.id === chat.id) ? prev : [...prev, chat]
+              );
+              break;
+            }
+            case 'product:created': {
+              const prod = msg.data as Product;
+              setProducts((prev) => (prev.some((p) => p.id === prod.id) ? prev : [prod, ...prev]));
+              break;
+            }
+            case 'product:updated': {
+              const prod = msg.data as Product;
+              setProducts((prev) => prev.map((p) => (p.id === prod.id ? prod : p)));
+              break;
+            }
+            case 'order:created': {
+              const ord = msg.data as Order;
+              setOrders((prev) => (prev.some((o) => o.id === ord.id) ? prev : [ord, ...prev]));
+              pushToast(
+                `Pesanan Baru · ${ord.orderNumber}`,
+                `${ord.buyerName} menyelesaikan pembayaran ${ord.paymentMethod.toUpperCase()}`,
+                'order'
+              );
+              break;
+            }
+            case 'order:updated': {
+              const ord = msg.data as Order;
+              setOrders((prev) => prev.map((o) => (o.id === ord.id ? ord : o)));
+              pushToast(
+                `Update Paket · ${ord.orderNumber}`,
+                `Status paket berubah menjadi: ${ord.stage.toUpperCase()}`,
+                'order'
+              );
+              break;
+            }
+            case 'log:created': {
+              const log = msg.data as DailyActivityLog;
+              setDailyLogs((prev) => (prev.some((l) => l.id === log.id) ? prev : [log, ...prev]));
+              break;
+            }
+            case 'integration:synced': {
+              pushToast(
+                'Sinkronisasi API Selesai',
+                `${msg.data.name}: ${msg.data.syncedCount} SKU tersinkron.`,
+                'sync'
+              );
+              break;
+            }
+          }
+        } catch {
+          // Ignore malformed ws message
+        }
+      };
+    };
+
+    connect();
+    return () => {
+      disposed = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      wsRef.current?.close();
+    };
+  }, [isOnline, authToken, pushToast]);
+
+  // Automatic Offline Queue Sync when returning online
+  const handleSyncOfflineQueue = useCallback(async () => {
+    const queue = getOfflineQueue();
+    if (!isOnline || queue.length === 0 || !authToken) return;
+    setIsSyncing(true);
+    try {
+      const res = await apiFetch('/api/sync', {
+        method: 'POST',
+        body: JSON.stringify({ queue }),
+      });
+      clearOfflineQueue();
+      setOfflineQueue([]);
+      pushToast(
+        'Sinkronisasi Awan Selesai',
+        `${res.synced} aktivitas offline berhasil disinkronkan ke server.`,
+        'sync'
+      );
+      await loadBootstrap();
+    } catch {
+      // Keep queue intact for next retry
+    } finally {
+      setIsSyncing(false);
+    }
+  }, [isOnline, authToken, apiFetch, pushToast, loadBootstrap]);
+
+  useEffect(() => {
+    if (isOnline && offlineQueue.length > 0 && authToken) {
+      handleSyncOfflineQueue();
+    }
+  }, [isOnline, offlineQueue.length, authToken, handleSyncOfflineQueue]);
+
+  // Live Browser Geolocation Sharing
+  const handleToggleShareGps = () => {
+    if (isSharingGps) {
+      if (geoWatchIdRef.current !== null && navigator.geolocation) {
+        navigator.geolocation.clearWatch(geoWatchIdRef.current);
+        geoWatchIdRef.current = null;
+      }
+      setIsSharingGps(false);
+      pushToast('GPS Dihentikan', 'Siaran lokasi langsung Anda dimatikan.', 'info');
+      return;
+    }
+
+    if (!navigator.geolocation) {
+      pushToast('GPS Tidak Tersedia', 'Perangkat ini tidak mendukung Geolocation API.', 'info');
+      return;
+    }
+
+    setIsSharingGps(true);
+    pushToast('GPS Aktif', 'Membagikan posisi perjalanan Anda ke peta komunitas.', 'sync');
+
+    geoWatchIdRef.current = navigator.geolocation.watchPosition(
+      async (pos) => {
+        const lat = pos.coords.latitude;
+        const lng = pos.coords.longitude;
+        const speedKmh = pos.coords.speed ? Math.round(pos.coords.speed * 3.6) : 58;
+        const heading = pos.coords.heading || 90;
+
+        if (!isOnline) {
+          setOfflineQueue(enqueueOfflineAction('gps', { lat, lng, speedKmh, heading }));
+          return;
+        }
+
+        try {
+          await apiFetch('/api/trips/gps', {
+            method: 'POST',
+            body: JSON.stringify({ lat, lng, speedKmh, heading, tripStatus: 'on_trip' }),
+          });
+        } catch {
+          // Ignore transient GPS upload errors
+        }
+      },
+      () => {
+        pushToast('Izin Lokasi', 'Menggunakan titik koordinat rute komunitas aktif.', 'info');
+      },
+      { enableHighAccuracy: true, maximumAge: 10000, timeout: 15000 }
+    );
+  };
+
+  useEffect(() => {
+    return () => {
+      if (geoWatchIdRef.current !== null && navigator.geolocation) {
+        navigator.geolocation.clearWatch(geoWatchIdRef.current);
+      }
+    };
+  }, []);
+
+  // Handlers
+
+  const handleTriggerSos = async (payload: {
+    category: SosCategory;
+    message: string;
+    lat?: number;
+    lng?: number;
+  }) => {
+    if (!isOnline) {
+      setOfflineQueue(enqueueOfflineAction('sos', payload));
+      pushToast('SOS Antre Offline', 'Sinyal SOS disimpan dan segera dikirim saat internet pulih.', 'sos');
+      return;
+    }
+    await apiFetch('/api/sos', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  };
+
+  const handleRespondSos = async (sosId: string) => {
+    try {
+      await apiFetch(`/api/sos/${sosId}/respond`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      pushToast('Bantuan Terdaftar', 'Status "Menuju Lokasi" dan ETA real-time disiarkan ke pelapor SOS.', 'sos');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Gagal mengirim status bantuan SOS.';
+      pushToast('Gagal Merespons SOS', message, 'sos');
+    }
+  };
+
+  const handleResolveSos = async (sosId: string) => {
+    await apiFetch(`/api/sos/${sosId}/resolve`, { method: 'POST' });
+    pushToast('SOS Selesai', 'Insiden darurat telah ditandai selesai.', 'info');
+  };
+
+  const handleSendChat = async (channelId: string, plaintext: string, encrypt: boolean) => {
+    const id = `msg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    let ciphertext = '';
+    let iv = '';
+    if (encrypt) {
+      const enc = await encryptChannelMessage(channelId, plaintext);
+      ciphertext = enc.ciphertext;
+      iv = enc.iv;
+    }
+
+    const payload = {
+      id,
+      channelId,
+      isEncrypted: encrypt,
+      ciphertext,
+      iv,
+      plaintextPreview: encrypt ? '' : plaintext,
+    };
+
+    if (!isOnline) {
+      setOfflineQueue(enqueueOfflineAction('chat', payload));
+      setChatMessages((prev) => [
+        ...prev,
+        {
+          id,
+          channelId,
+          senderId: currentUser?.id || 'offline',
+          senderName: currentUser?.name || 'Saya',
+          senderCallsign: currentUser?.callsign || 'OFFLINE',
+          isEncrypted: encrypt,
+          ciphertext,
+          iv,
+          plaintextPreview: encrypt ? '' : plaintext,
+          createdAt: new Date().toISOString(),
+        },
+      ]);
+      return;
+    }
+
+    await apiFetch('/api/chat', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  };
+
+  const handleCreateProduct = async (payload: {
+    title: string;
+    description: string;
+    category: ProductCategory;
+    price: number;
+    stock: number;
+    syncExternal: boolean;
+  }) => {
+    await apiFetch('/api/products', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    pushToast('Produk Terbit', `${payload.title} tersedia di Pasar Komunitas.`, 'info');
+  };
+
+  const handleUpdateStock = async (productId: string, stock: number) => {
+    await apiFetch(`/api/products/${productId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ stock }),
+    });
+  };
+
+  const handleCheckout = async (payload: {
+    items: { productId: string; qty: number }[];
+    paymentMethod: PaymentMethod;
+    shippingAddress: string;
+  }) => {
+    const res = await apiFetch('/api/orders/checkout', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    if (res.transaction) {
+      setTransactions((prev) => [res.transaction, ...prev]);
+    }
+    if (typeof res.walletBalance === 'number') {
+      setCurrentUser((prev) => (prev ? { ...prev, walletBalance: res.walletBalance } : prev));
+    }
+  };
+
+  const handleUpdateOrderStatus = async (orderId: string, stage: OrderStage, location: string) => {
+    await apiFetch(`/api/orders/${orderId}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ stage, location }),
+    });
+  };
+
+  const handleTopupWallet = async (amount: number, method: string) => {
+    const res = await apiFetch('/api/wallet/topup', {
+      method: 'POST',
+      body: JSON.stringify({ amount, method }),
+    });
+    setCurrentUser((prev) => (prev ? { ...prev, walletBalance: res.walletBalance } : prev));
+    if (res.transaction) {
+      setTransactions((prev) => [res.transaction, ...prev]);
+    }
+    pushToast('Saldo Bertambah', `Top-up ${method} berhasil dicatat.`, 'order');
+  };
+
+  const handleAddDailyLog = async (payload: {
+    category: DailyActivityLog['category'];
+    summary: string;
+    metricsNote: string;
+  }) => {
+    if (!isOnline) {
+      setOfflineQueue(enqueueOfflineAction('daily_log', payload));
+      pushToast('Laporan Antre Offline', 'Laporan harian akan disinkronkan saat online.', 'sync');
+      return;
+    }
+    await apiFetch('/api/daily-logs', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    pushToast('Laporan Tersimpan', 'Aktivitas harian pengurus telah dicatat.', 'info');
+  };
+
+  const handleLogin = async (identifier: string, password: string) => {
+    const res = await apiFetch('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ identifier, email: identifier, password }),
+    });
+    setAuthToken(res.token);
+    setCurrentUser(res.member);
+    await loadBootstrap(res.token);
+    pushToast('Berhasil Masuk', `Selamat datang, ${res.member.name} (${res.member.callsign})`, 'info');
+  };
+
+  const handleRegister = async (payload: {
+    name: string;
+    email: string;
+    password: string;
+    korwil: string;
+    vehicle: string;
+    plateNumber: string;
+    phone: string;
+    emergencyContact: string;
+  }) => {
+    const res = await apiFetch('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    setAuthToken(res.token);
+    setCurrentUser(res.member);
+    await loadBootstrap(res.token);
+    pushToast('Pendaftaran Berhasil', `Callsign ${res.member.callsign} aktif.`, 'info');
+  };
+
+  const handleLogout = () => {
+    if (geoWatchIdRef.current !== null && navigator.geolocation) {
+      navigator.geolocation.clearWatch(geoWatchIdRef.current);
+      geoWatchIdRef.current = null;
+    }
+    setIsSharingGps(false);
+    wsRef.current?.close();
+    setWsConnected(false);
+    setAuthToken(null);
+    setCurrentUser(null);
+    setMembers([]);
+    setSosAlerts([]);
+    setProducts([]);
+    setOrders([]);
+    setTransactions([]);
+    setChatMessages([]);
+    setDailyLogs([]);
+    setIntegrations([]);
+    setSalesSeries([]);
+    setSosModalOpen(false);
+    setSosHudOpen(false);
+    setCompassOpen(false);
+    setAuthModalOpen(false);
+    setActiveTab('map');
+    setActiveChatChannel('umum');
+    pushToast('Keluar Sistem', 'Anda telah keluar dari akun Kordinasi Pantauan Lintas.', 'info');
+  };
+
+  const handleClaimAdmin = async (password: string) => {
+    const res = await apiFetch('/api/auth/claim-admin', {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    });
+    setAuthToken(res.token);
+    setCurrentUser(res.member);
+    setAdminClaimed(true);
+    await loadBootstrap(res.token);
+    pushToast('Admin Aktif', 'Anda sekarang masuk sebagai Admin Pusat.', 'info');
+  };
+
+  const handleUpdateProfile = async (payload: {
+    avatarUrl?: string;
+    name?: string;
+    phone?: string;
+    korwil?: string;
+    vehicle?: string;
+    plateNumber?: string;
+    emergencyContact?: string;
+  }) => {
+    const res = await apiFetch('/api/members/me', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+    const updated = res.member as Member;
+    setCurrentUser(updated);
+    setMembers((prev) => prev.map((m) => (m.id === updated.id ? { ...m, ...updated } : m)));
+    pushToast('Profil Diperbarui', 'Data & foto profil anggota berhasil disimpan.', 'info');
+  };
+
+  const handleAdminUpdateMember = async (memberId: string, verified: boolean, role: MemberRole) => {
+    await apiFetch(`/api/members/${memberId}/admin`, {
+      method: 'PATCH',
+      body: JSON.stringify({ verified, role }),
+    });
+    pushToast('Data Anggota Diperbarui', 'Status verifikasi & peran berhasil disimpan.', 'info');
+  };
+
+  const handleSyncIntegration = async (integrationId: string, endpointUrl?: string) => {
+    const res = await apiFetch('/api/integrations/sync-inventory', {
+      method: 'POST',
+      body: JSON.stringify({ integrationId, endpointUrl }),
+    });
+    setIntegrations((prev) => prev.map((i) => (i.id === res.integration.id ? res.integration : i)));
+  };
+
+  const openDirectChatWithMember = (target: Member) => {
+    const dmId = `dm-${[currentUser?.id || 'guest', target.id].sort().join('-')}`;
+    setActiveChatChannel(dmId);
+    setActiveTab('chat');
+  };
+
+  const activeSosCount = useMemo(
+    () => sosAlerts.filter((s) => s.status !== 'resolved').length,
+    [sosAlerts]
+  );
+
+  const navItems: { id: NavTab; label: string; shortLabel: string; icon: React.ComponentType<{ className?: string }> }[] = [
+    { id: 'map', label: t.navMap, shortLabel: 'GPS', icon: Compass },
+    { id: 'market', label: t.navMarket, shortLabel: 'Pasar', icon: ShoppingBag },
+    { id: 'members', label: t.navMembers, shortLabel: 'Anggota', icon: Users },
+    { id: 'settings', label: t.navSettings, shortLabel: t.navSettings, icon: Settings },
+    ...(currentUser?.role === 'admin'
+      ? [{ id: 'admin' as NavTab, label: t.navAdmin, shortLabel: 'Admin', icon: ShieldCheck }]
+      : []),
+  ];
+
+  const mobileSideItems = navItems.filter((item) => item.id !== 'admin');
+
+  if (!currentUser) {
+    return (
+      <div className="min-h-screen bg-neutral-50 text-[#09090B] dark:bg-[#09090B] dark:text-white flex flex-col">
+        {gmpQuotaExceeded && (
+          <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
+            <span>
+              Google Maps Platform quota reached. If you are the app owner, visit{' '}
+              <a
+                href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline font-semibold text-amber-950 hover:text-amber-800"
+              >
+                maps developer site
+              </a>{' '}
+              for instructions to update your account.
+            </span>
+          </div>
+        )}
+
+        {loadingInitial ? (
+          <div className="flex-1 flex flex-col items-center justify-center p-6 text-center gap-3">
+            <img
+              src="/logo-kpl.png"
+              alt="Logo Kordinasi Pantauan Lintas"
+              className="h-14 w-14 object-contain"
+            />
+            <div className="font-display text-base font-extrabold text-neutral-900 dark:text-[#FFE600]">
+              Kordinasi Pantauan Lintas
+            </div>
+            <p className="text-xs text-neutral-500">Memuat jaringan pantauan komunitas...</p>
+          </div>
+        ) : (
+          <AuthModal
+            open
+            asPage
+            defaultMode="login"
+            adminClaimed={adminClaimed}
+            onClose={() => {}}
+            onLogin={handleLogin}
+            onRegister={handleRegister}
+            onClaimAdmin={handleClaimAdmin}
+          />
+        )}
+
+        {toasts.length > 0 && (
+          <div className="fixed top-4 right-4 z-50 w-[calc(100%-2rem)] max-w-sm space-y-2 no-print">
+            {toasts.map((toast) => (
+              <div
+                key={toast.id}
+                className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-neutral-950 dark:text-white p-3.5 shadow-xl flex items-start justify-between gap-3"
+              >
+                <div className="text-xs">
+                  <div className="font-bold flex items-center gap-1.5">
+                    <MapPin className="w-3.5 h-3.5 shrink-0" />
+                    <span>{toast.title}</span>
+                  </div>
+                  <p className="mt-0.5 opacity-90">{toast.body}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setToasts((prev) => prev.filter((item) => item.id !== toast.id))}
+                  className="p-1 opacity-75 hover:opacity-100"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-neutral-50 text-[#09090B] dark:bg-[#09090B] dark:text-white flex flex-col">
+      {/* Mandatory Google Maps Demo Key Quota Banner */}
+      {gmpQuotaExceeded && (
+        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
+          <span>
+            Google Maps Platform quota reached. If you are the app owner, visit{' '}
+            <a
+              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline font-semibold text-amber-950 hover:text-amber-800"
+            >
+              maps developer site
+            </a>{' '}
+            for instructions to update your account.
+          </span>
+        </div>
+      )}
+
+      {/* KPL Carbon-Black Header with Left Logo, Yellow Title & Red/Yellow Trim */}
+      <header className="sticky top-0 z-40 bg-[#09090B]/98 text-white backdrop-blur-md no-print">
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-12 sm:h-14 flex items-center justify-between gap-4 sm:gap-8">
+          <button
+            type="button"
+            onClick={() => setActiveTab('map')}
+            className="inline-flex items-center gap-2.5 min-h-[44px] py-1 text-left whitespace-nowrap shrink-0 group"
+          >
+            <img
+              src="/logo-kpl.png"
+              alt="Logo Kordinasi Pantauan Lintas"
+              className="h-9 w-9 sm:h-10 sm:w-10 object-contain shrink-0 transition-transform duration-200 group-hover:scale-105"
+            />
+            <span className="font-display text-sm sm:text-lg font-extrabold tracking-tight text-[#FFE600]">
+              Kordinasi Pantauan Lintas
+            </span>
+          </button>
+
+          <nav className="hidden lg:flex items-center gap-6 text-sm font-semibold text-neutral-300">
+            {navItems.slice(0, 4).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`whitespace-nowrap shrink-0 pb-0.5 transition-colors border-b-2 ${
+                  activeTab === item.id
+                    ? 'text-[#FFE600] border-[#EF1010]'
+                    : 'border-transparent hover:text-white'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </nav>
+
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {activeSosCount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (activeTab !== 'map') {
+                    setActiveTab('map');
+                    setSosHudOpen(true);
+                  } else {
+                    setSosHudOpen((prev) => !prev);
+                  }
+                }}
+                aria-label={`Notifikasi SOS Aktif (${activeSosCount})`}
+                title={`Notifikasi SOS Aktif (${activeSosCount})`}
+                className="min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center text-[#EF1010] hover:bg-red-950/50 transition-colors"
+              >
+                <ShieldAlert className="w-5 h-5 animate-pulse" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                if (activeTab !== 'map') {
+                  setActiveTab('map');
+                  setCompassOpen(true);
+                } else {
+                  setCompassOpen((prev) => !prev);
+                }
+              }}
+              aria-label="Mode Kompas"
+              title="Mode Kompas"
+              className={`min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center transition-colors ${
+                activeTab === 'map' && compassOpen
+                  ? 'bg-[#FFE600] text-[#09090B]'
+                  : 'text-[#FFE600] hover:bg-neutral-800/80'
+              }`}
+            >
+              <Compass className="w-5 h-5" />
+            </button>
+          </div>
+        </div>
+        <div className="h-[2px] w-full kpl-accent-line" />
+      </header>
+
+      {/* Main Workspace Canvas (Sidebar + Main Viewport) */}
+      <div className="flex-1 max-w-[1440px] w-full mx-auto flex">
+        {/* Desktop Sidebar */}
+        <aside className="hidden md:flex md:w-60 lg:w-64 shrink-0 flex-col justify-between border-r border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 p-4 no-print">
+          <div className="space-y-6">
+            <div className="space-y-1">
+              {navItems.map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveTab(item.id)}
+                    className={`w-full flex items-center justify-between rounded-xl px-3.5 py-2.5 text-sm font-semibold transition-colors ${
+                      active
+                        ? 'bg-[#09090B] text-white border border-[#EF1010]/70 dark:bg-[#FFE600] dark:text-[#09090B] dark:border-[#FFE600]'
+                        : 'text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-900 hover:text-[#09090B] dark:hover:text-white border border-transparent'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Icon className={`w-4 h-4 ${active ? 'text-[#FFE600] dark:text-[#EF1010]' : ''}`} />
+                      <span className="whitespace-nowrap">{item.label}</span>
+                    </span>
+                    {item.id === 'map' && activeSosCount > 0 && (
+                      <span className="font-mono-tabular text-xs font-bold text-[#EF1010]">
+                        {activeSosCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Desktop Sidebar Emergency SOS & Connection Status */}
+            <div className="pt-4 border-t border-neutral-200 dark:border-neutral-800 space-y-2.5">
+              <button
+                type="button"
+                onClick={() => setSosModalOpen(true)}
+                className="w-full flex items-center justify-center gap-2 rounded-xl bg-[#EF1010] py-2.5 text-xs font-bold text-white hover:bg-red-700 transition-colors shadow-sm"
+              >
+                <ShieldAlert className="w-4 h-4 text-[#FFE600]" />
+                <span>{t.sosButton}</span>
+                {activeSosCount > 0 && (
+                  <span className="font-mono-tabular">({activeSosCount})</span>
+                )}
+              </button>
+              <div className="flex items-center justify-between rounded-xl border border-neutral-200 dark:border-neutral-800 px-3 py-2 text-xs">
+                <span className="font-semibold text-neutral-700 dark:text-neutral-300">
+                  {isOnline ? t.onlineStatus : t.offlineStatus}
+                </span>
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    wsConnected ? 'bg-emerald-500' : isOnline ? 'bg-[#FFE600]' : 'bg-[#EF1010]'
+                  }`}
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Account Box */}
+          <div className="pt-4 border-t border-neutral-200 dark:border-neutral-800">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="font-mono-tabular text-xs font-bold text-red-600 dark:text-red-400">
+                  {currentUser.callsign} · {currentUser.role.toUpperCase()}
+                </div>
+                <div className="text-xs font-semibold text-neutral-950 dark:text-white truncate">
+                  {currentUser.name}
+                </div>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setAuthModalOpen(true)}
+                  title="Ganti Akun"
+                  aria-label="Ganti Akun"
+                  className="p-2 rounded-lg border border-neutral-200 dark:border-neutral-800 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  title="Keluar"
+                  aria-label="Keluar"
+                  className="p-2 rounded-lg border border-red-200 dark:border-red-900/60 text-[#EF1010] hover:bg-red-50 dark:hover:bg-red-950/40"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        </aside>
+
+        {/* Main Viewport */}
+        <main
+          className={`flex-1 min-w-0 ${
+            activeTab === 'map'
+              ? 'p-0 md:p-4 pb-14 md:pb-4'
+              : 'p-3 sm:p-6 lg:p-8 pb-24 md:pb-8 space-y-5'
+          }`}
+        >
+          {/* Offline Banner when disconnected */}
+          {!isOnline && (
+            <div
+              className={`${
+                activeTab === 'map' ? 'm-2' : ''
+              } rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/50 px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-amber-950 dark:text-amber-200`}
+            >
+              <span className="flex items-center gap-2 font-semibold">
+                <CloudOff className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>
+                  Mode Offline Aktif — Data cache ditampilkan dan perubahan Anda masuk antrean sinkronisasi awan ({offlineQueue.length}).
+                </span>
+              </span>
+            </div>
+          )}
+
+          {loadingInitial ? (
+            <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 p-12 text-center text-sm text-neutral-500">
+              Memuat jaringan pantauan komunitas...
+            </div>
+          ) : (
+            <>
+              {activeTab === 'map' && (
+                <LiveGpsMap
+                  mapsApiKey={mapsApiKey}
+                  isOnline={isOnline}
+                  darkMode={darkMode}
+                  members={members}
+                  sosAlerts={sosAlerts}
+                  orders={orders}
+                  currentUser={currentUser}
+                  sosHudOpen={sosHudOpen}
+                  onCloseSosHud={() => setSosHudOpen(false)}
+                  compassOpen={compassOpen}
+                  onOpenCompass={() => setCompassOpen(true)}
+                  onCloseCompass={() => setCompassOpen(false)}
+                  onRespondSos={handleRespondSos}
+                  onResolveSos={handleResolveSos}
+                  onFocusMemberChat={openDirectChatWithMember}
+                  t={t}
+                />
+              )}
+
+              {activeTab === 'market' && (
+                <MarketplaceView
+                  products={products}
+                  orders={orders}
+                  transactions={transactions}
+                  currentUser={currentUser}
+                  onCreateProduct={handleCreateProduct}
+                  onUpdateStock={handleUpdateStock}
+                  onCheckout={handleCheckout}
+                  onUpdateOrderStatus={handleUpdateOrderStatus}
+                  onTopupWallet={handleTopupWallet}
+                  t={t}
+                />
+              )}
+
+              {activeTab === 'chat' && (
+                <EncryptedChatView
+                  messages={chatMessages}
+                  members={members}
+                  currentUser={currentUser}
+                  fingerprint={e2eeFingerprint}
+                  activeChannel={activeChatChannel}
+                  onSelectChannel={setActiveChatChannel}
+                  onSendMessage={handleSendChat}
+                  t={t}
+                />
+              )}
+
+              {activeTab === 'members' && (
+                <MembersView
+                  members={members}
+                  onChatMember={openDirectChatWithMember}
+                  onOpenRegister={() => setAuthModalOpen(true)}
+                />
+              )}
+
+              {activeTab === 'analytics' && (
+                <AnalyticsReportView
+                  members={members}
+                  products={products}
+                  orders={orders}
+                  sosAlerts={sosAlerts}
+                  dailyLogs={dailyLogs}
+                  salesSeries={salesSeries}
+                  onAddDailyLog={handleAddDailyLog}
+                  t={t}
+                />
+              )}
+
+              {activeTab === 'admin' && currentUser.role === 'admin' && (
+                <AdminDashboardView
+                  currentUser={currentUser}
+                  adminClaimed={adminClaimed}
+                  members={members}
+                  orders={orders}
+                  sosAlerts={sosAlerts}
+                  integrations={integrations}
+                  onLogin={handleLogin}
+                  onClaimAdmin={handleClaimAdmin}
+                  onOpenAuthModal={() => setAuthModalOpen(true)}
+                  onAdminUpdateMember={handleAdminUpdateMember}
+                  onUpdateOrderStatus={handleUpdateOrderStatus}
+                  onResolveSos={handleResolveSos}
+                  onSyncIntegration={handleSyncIntegration}
+                  t={t}
+                />
+              )}
+              {activeTab === 'settings' && (
+                <SettingsView
+                  darkMode={darkMode}
+                  onToggleDarkMode={() => setDarkMode((prev) => !prev)}
+                  lang={lang}
+                  onChangeLang={setLang}
+                  pushEnabled={pushEnabled}
+                  onRequestPush={requestPushPermission}
+                  isOnline={isOnline}
+                  wsConnected={wsConnected}
+                  offlineQueue={offlineQueue}
+                  isSyncing={isSyncing}
+                  onSyncNow={handleSyncOfflineQueue}
+                  currentUser={currentUser}
+                  e2eeFingerprint={e2eeFingerprint}
+                  onUpdateProfile={handleUpdateProfile}
+                  onOpenAuthModal={() => setAuthModalOpen(true)}
+                  onLogout={handleLogout}
+                  onOpenAnalytics={() => setActiveTab('analytics')}
+                  onOpenAdmin={() => setActiveTab('admin')}
+                  t={t}
+                />
+              )}
+            </>
+          )}
+        </main>
+      </div>
+
+      {/* Floating Icon-Only Share GPS Button directly above Floating Chat on GPS map view */}
+      {activeTab === 'map' && (
+        <button
+          type="button"
+          onClick={handleToggleShareGps}
+          aria-label={isSharingGps ? t.stopGps : t.shareGps}
+          title={isSharingGps ? t.stopGps : t.shareGps}
+          className={`fixed right-4 bottom-[8rem] md:bottom-[5.25rem] md:right-6 z-40 h-12 w-12 rounded-full shadow-xl border-2 flex items-center justify-center hover:scale-105 active:scale-95 transition-all no-print ${
+            isSharingGps
+              ? 'bg-[#FFE600] border-[#EF1010] text-[#EF1010] hover:bg-yellow-300'
+              : 'bg-[#09090B] border-[#FFE600]/80 text-[#FFE600] hover:bg-neutral-900 dark:bg-white dark:border-[#EF1010] dark:text-[#EF1010] dark:hover:bg-neutral-100'
+          }`}
+        >
+          <Radio className={`w-5 h-5 shrink-0 ${isSharingGps ? 'animate-pulse' : ''}`} />
+        </button>
+      )}
+
+      {/* Floating Chat Menu at Bottom-Right Corner above Pengaturan */}
+      {activeTab !== 'chat' && (
+        <button
+          type="button"
+          onClick={() => setActiveTab('chat')}
+          aria-label={t.navChat}
+          title={t.navChat}
+          className="fixed right-4 bottom-[4.5rem] md:bottom-6 md:right-6 z-40 h-12 w-12 rounded-full bg-[#09090B] text-[#FFE600] dark:bg-[#FFE600] dark:text-[#09090B] border-2 border-[#EF1010] shadow-xl flex items-center justify-center hover:scale-105 active:scale-95 transition-transform no-print"
+        >
+          <MessageSquare className="w-5 h-5" />
+        </button>
+      )}
+
+      {/* Mobile Fixed Thumb-Zone Bottom Tab Bar: GPS, Pasar, [SOS Center Shield], Anggota, Pengaturan */}
+      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-14 pb-safe border-t border-neutral-200 dark:border-neutral-800 bg-white/95 dark:bg-[#09090B]/95 backdrop-blur-md grid grid-cols-5 items-center no-print">
+        {mobileSideItems.slice(0, 2).map((item) => {
+          const Icon = item.icon;
+          const active = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setActiveTab(item.id)}
+              className={`flex flex-col items-center justify-center h-full min-h-[44px] px-0.5 ${
+                active
+                  ? 'text-[#EF1010] dark:text-[#FFE600]'
+                  : 'text-neutral-500 dark:text-neutral-400'
+              }`}
+            >
+              <Icon className="w-[18px] h-[18px] shrink-0" />
+              <span className="text-[10px] font-semibold mt-0.5 whitespace-nowrap truncate max-w-full">
+                {item.shortLabel}
+              </span>
+            </button>
+          );
+        })}
+
+        {/* Center Red SOS Button (ShieldAlert icon, no text, slightly larger) */}
+        <div className="flex items-center justify-center h-full">
+          <button
+            type="button"
+            onClick={() => setSosModalOpen(true)}
+            aria-label={t.sosButton}
+            title={t.sosButton}
+            className="h-12 w-12 -mt-3 rounded-full bg-[#EF1010] text-white shadow-lg ring-4 ring-white dark:ring-[#09090B] flex items-center justify-center hover:bg-red-700 active:scale-95 transition-all"
+          >
+            <ShieldAlert className="w-7 h-7" />
+          </button>
+        </div>
+
+        {mobileSideItems.slice(2).map((item) => {
+          const Icon = item.icon;
+          const active = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setActiveTab(item.id)}
+              className={`flex flex-col items-center justify-center h-full min-h-[44px] px-0.5 ${
+                active
+                  ? 'text-[#EF1010] dark:text-[#FFE600]'
+                  : 'text-neutral-500 dark:text-neutral-400'
+              }`}
+            >
+              <Icon className="w-[18px] h-[18px] shrink-0" />
+              <span className="text-[10px] font-semibold mt-0.5 whitespace-nowrap truncate max-w-full">
+                {item.shortLabel}
+              </span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Real-Time Push Notification Toast Stack (Top-Right to avoid bottom-right FAB collision) */}
+      {toasts.length > 0 && (
+        <div className="fixed top-14 right-4 z-50 w-[calc(100%-2rem)] max-w-sm space-y-2 no-print">
+          {toasts.map((toast) => (
+            <div
+              key={toast.id}
+              className={`rounded-xl border p-3.5 shadow-xl flex items-start justify-between gap-3 ${
+                toast.variant === 'sos'
+                  ? 'bg-red-600 border-red-500 text-white'
+                  : toast.variant === 'order'
+                  ? 'bg-neutral-950 border-neutral-800 text-white dark:bg-white dark:text-neutral-950'
+                  : 'bg-white border-neutral-200 text-neutral-950 dark:bg-neutral-900 dark:border-neutral-800 dark:text-white'
+              }`}
+            >
+              <div className="text-xs">
+                <div className="font-bold flex items-center gap-1.5">
+                  <MapPin className="w-3.5 h-3.5 shrink-0" />
+                  <span>{toast.title}</span>
+                </div>
+                <p className="mt-0.5 opacity-90">{toast.body}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setToasts((prev) => prev.filter((item) => item.id !== toast.id))}
+                className="p-1 opacity-75 hover:opacity-100"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* SOS & Auth Modals */}
+      <SosModal
+        open={sosModalOpen}
+        onClose={() => setSosModalOpen(false)}
+        onSubmit={handleTriggerSos}
+        currentLat={currentUser?.lat}
+        currentLng={currentUser?.lng}
+        t={t}
+      />
+
+      <AuthModal
+        open={authModalOpen}
+        defaultMode="login"
+        adminClaimed={adminClaimed}
+        onClose={() => setAuthModalOpen(false)}
+        onLogin={handleLogin}
+        onRegister={handleRegister}
+        onClaimAdmin={handleClaimAdmin}
+      />
+    </div>
+  );
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Kordinasi Pantauan Lintas",
+  "description": "Platform koordinasi komunitas untuk pendataan anggota, pantauan perjalanan GPS real-time, notifikasi darurat SOS, chat terenkripsi E2EE, pasar komunitas 2-arah, dan dasbor admin.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
