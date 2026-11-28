@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   Clock,
   KeyRound,
@@ -7,6 +8,7 @@ import {
   RefreshCw,
   Server,
   ShieldCheck,
+  Trash2,
   Truck,
   Users,
   XCircle,
@@ -40,6 +42,8 @@ interface AdminDashboardViewProps {
     status: ProductApprovalStatus,
     rejectionNote?: string
   ) => Promise<void>;
+  onAdminDeleteOrder: (orderId: string) => Promise<void>;
+  onAdminClearSalesHistory: () => Promise<void>;
   onUpdateOrderStatus: (orderId: string, stage: OrderStage, location: string) => Promise<void>;
   onResolveSos: (sosId: string) => Promise<void>;
   onSyncIntegration: (integrationId: string, endpointUrl?: string) => Promise<void>;
@@ -59,6 +63,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   onOpenAuthModal,
   onAdminUpdateMember,
   onAdminReviewProduct,
+  onAdminDeleteOrder,
+  onAdminClearSalesHistory,
   onUpdateOrderStatus,
   onResolveSos,
   onSyncIntegration,
@@ -73,15 +79,24 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [syncingId, setSyncingId] = useState<string | null>(null);
   const [endpointEdits, setEndpointEdits] = useState<Record<string, string>>({});
   const [adminSection, setAdminSection] = useState<
-    'all' | 'products' | 'members' | 'orders' | 'integrations'
+    'all' | 'products' | 'sales_history' | 'members' | 'orders' | 'integrations'
   >('all');
   const [productFilter, setProductFilter] = useState<'all' | ProductApprovalStatus>('all');
   const [reviewingProductId, setReviewingProductId] = useState<string | null>(null);
   const [rejectDraftId, setRejectDraftId] = useState<string | null>(null);
   const [rejectNote, setRejectNote] = useState('');
+  const [deletingOrderId, setDeletingOrderId] = useState<string | null>(null);
+  const [confirmDeleteOrderId, setConfirmDeleteOrderId] = useState<string | null>(null);
+  const [confirmClearAllSales, setConfirmClearAllSales] = useState(false);
+  const [clearingAllSales, setClearingAllSales] = useState(false);
 
   const isStaff = currentUser && (currentUser.role === 'admin' || currentUser.role === 'pengurus');
   const isAdmin = currentUser?.role === 'admin';
+
+  const totalSalesRevenue = useMemo(
+    () => orders.reduce((sum, ord) => sum + (ord.totalAmount || 0), 0),
+    [orders]
+  );
 
   const productStats = useMemo(() => {
     let pending = 0;
@@ -268,6 +283,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               label: `ACC Produk (${productStats.pending > 0 ? `${productStats.pending} Menunggu` : productStats.total})`,
               highlight: productStats.pending > 0,
             },
+            {
+              id: 'sales_history',
+              label: `Hapus Riwayat Penjualan (${orders.length})`,
+            },
             { id: 'members', label: `Anggota & RBAC (${members.length})` },
             { id: 'orders', label: `Pesanan & SOS (${orders.length})` },
             { id: 'integrations', label: 'Integrasi API' },
@@ -286,6 +305,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             }`}
           >
             {tab.id === 'products' && <PackageCheck className="w-3.5 h-3.5 shrink-0" />}
+            {tab.id === 'sales_history' && <Trash2 className="w-3.5 h-3.5 shrink-0 text-[#EF1010]" />}
             <span>{tab.label}</span>
           </button>
         ))}
@@ -717,6 +737,155 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           </div>
         </div>
       </div>
+      )}
+      {/* Menu Hapus Riwayat Penjualan */}
+      {(adminSection === 'all' || adminSection === 'sales_history') && (
+        <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 overflow-hidden">
+          <div className="px-5 py-4 border-b border-neutral-200 dark:border-neutral-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <Trash2 className="w-4 h-4 text-[#EF1010] mt-0.5 shrink-0" />
+              <div>
+                <h2 className="font-display text-base font-bold text-neutral-950 dark:text-white">
+                  Hapus Riwayat Penjualan ({orders.length})
+                </h2>
+                <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                  Total nilai tercatat: <span className="font-mono-tabular font-bold text-neutral-800 dark:text-neutral-200">{formatCurrencyIDR(totalSalesRevenue)}</span>. Menghapus riwayat penjualan turut membersihkan catatan transaksi terkait dan memperbarui ringkasan penjualan.
+                </p>
+              </div>
+            </div>
+
+            {isAdmin && orders.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {!confirmClearAllSales ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearAllSales(true)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-red-200 dark:border-red-900/70 bg-red-50 dark:bg-red-950/40 px-3.5 py-2 text-xs font-bold text-[#EF1010] hover:bg-red-100 dark:hover:bg-red-950/70 transition-colors"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Hapus Semua Riwayat</span>
+                  </button>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2 rounded-xl border border-red-300 dark:border-red-800 bg-red-50/90 dark:bg-red-950/60 px-3 py-1.5">
+                    <span className="inline-flex items-center gap-1 text-[11px] font-bold text-red-700 dark:text-red-300">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      Hapus {orders.length} penjualan?
+                    </span>
+                    <button
+                      type="button"
+                      disabled={clearingAllSales}
+                      onClick={async () => {
+                        setClearingAllSales(true);
+                        try {
+                          await onAdminClearSalesHistory();
+                          setConfirmClearAllSales(false);
+                          setConfirmDeleteOrderId(null);
+                        } finally {
+                          setClearingAllSales(false);
+                        }
+                      }}
+                      className="rounded-lg bg-[#EF1010] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-red-700 disabled:opacity-50"
+                    >
+                      {clearingAllSales ? 'Menghapus...' : 'Ya, Hapus Semua'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={clearingAllSales}
+                      onClick={() => setConfirmClearAllSales(false)}
+                      className="rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 px-2.5 py-1 text-[11px] font-semibold text-neutral-700 dark:text-neutral-300"
+                    >
+                      Batal
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="divide-y divide-neutral-100 dark:divide-neutral-800">
+            {orders.length === 0 ? (
+              <div className="p-8 text-center text-xs text-neutral-500 dark:text-neutral-400">
+                Belum ada riwayat penjualan atau semua riwayat penjualan telah dihapus.
+              </div>
+            ) : (
+              orders.map((ord) => {
+                const isDeleting = deletingOrderId === ord.id;
+                const isConfirming = confirmDeleteOrderId === ord.id;
+                return (
+                  <div
+                    key={ord.id}
+                    className="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono-tabular text-xs font-bold text-[#EF1010]">
+                          {ord.orderNumber}
+                        </span>
+                        <span className="rounded-md bg-neutral-100 dark:bg-neutral-800 px-2 py-0.5 text-[10px] font-bold uppercase text-neutral-700 dark:text-neutral-300">
+                          {ord.stage}
+                        </span>
+                        <span className="font-mono-tabular text-[11px] text-neutral-500">
+                          {new Date(ord.createdAt).toLocaleString('id-ID')}
+                        </span>
+                      </div>
+                      <div className="text-sm font-bold text-neutral-950 dark:text-white truncate">
+                        {ord.items.map((i) => `${i.title} ×${i.qty}`).join(', ')}
+                      </div>
+                      <div className="text-xs text-neutral-500 dark:text-neutral-400">
+                        Pembeli: <strong className="text-neutral-800 dark:text-neutral-200">{ord.buyerName}</strong> · Penjual: <strong className="text-neutral-800 dark:text-neutral-200">{ord.sellerName}</strong> · {ord.paymentMethod.toUpperCase()} ({ord.paymentReference})
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-3 shrink-0">
+                      <div className="font-mono-tabular text-sm font-bold text-neutral-950 dark:text-white">
+                        {formatCurrencyIDR(ord.totalAmount)}
+                      </div>
+                      {isAdmin &&
+                        (!isConfirming ? (
+                          <button
+                            type="button"
+                            disabled={isDeleting || clearingAllSales}
+                            onClick={() => setConfirmDeleteOrderId(ord.id)}
+                            className="inline-flex items-center gap-1 rounded-xl border border-red-200 dark:border-red-900/70 bg-red-50/70 dark:bg-red-950/30 px-3 py-1.5 text-xs font-bold text-[#EF1010] hover:bg-red-100 dark:hover:bg-red-950/60 transition-colors disabled:opacity-50"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Hapus</span>
+                          </button>
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={isDeleting}
+                              onClick={async () => {
+                                setDeletingOrderId(ord.id);
+                                try {
+                                  await onAdminDeleteOrder(ord.id);
+                                  setConfirmDeleteOrderId(null);
+                                } finally {
+                                  setDeletingOrderId(null);
+                                }
+                              }}
+                              className="rounded-lg bg-[#EF1010] px-2.5 py-1.5 text-xs font-bold text-white hover:bg-red-700 disabled:opacity-50"
+                            >
+                              {isDeleting ? 'Menghapus...' : 'Konfirmasi'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isDeleting}
+                              onClick={() => setConfirmDeleteOrderId(null)}
+                              className="rounded-lg border border-neutral-200 dark:border-neutral-700 px-2.5 py-1.5 text-xs font-semibold text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                            >
+                              Batal
+                            </button>
+                          </div>
+                        ))}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
       )}
     </div>
   );

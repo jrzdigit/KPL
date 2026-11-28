@@ -13,16 +13,21 @@ import {
 } from '@vis.gl/react-google-maps';
 import {
   AlertTriangle,
+  Car,
   CheckCircle2,
   Clock,
   Compass,
+  Globe,
+  Layers,
+  Map as MapIcon,
+  Mountain,
   Navigation,
   Package,
   ShieldAlert,
   WifiOff,
   X,
 } from 'lucide-react';
-import { Member, Order, SosAlert } from '../types';
+import { GpsMapMode, Member, Order, SosAlert } from '../types';
 import { Dictionary } from '../i18n/translations';
 import { estimateEtaMinutes, formatDistance, haversineDistanceKm } from '../lib/geo';
 import { CompassOverlay, CompassTarget } from './CompassOverlay';
@@ -106,12 +111,11 @@ const MemberAdvancedMarker: React.FC<MemberMarkerProps> = ({
           {member.tripStatus === 'sos' ? (
             <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
           ) : (
-            <Navigation
-              className="w-3 h-3 shrink-0"
-              style={{ transform: `rotate(${member.heading}deg)` }}
-            />
+            <Car className="w-3.5 h-3.5 shrink-0" />
           )}
-          <span className="font-mono-tabular whitespace-nowrap">{member.callsign}</span>
+          <span className="whitespace-nowrap max-w-[160px] truncate">
+            {member.name?.trim() || member.callsign}
+          </span>
           {respondingInfo && (
             <span className="font-mono-tabular text-[10px] bg-red-600 text-white rounded px-1 py-0.25 whitespace-nowrap">
               ETA {respondingInfo.etaMinutes}m
@@ -162,7 +166,13 @@ function MapLoadingMonitor({
   );
 }
 
-function MapFocusController({ focusTarget }: { focusTarget: { lat: number; lng: number } | null }) {
+function MapFocusController({
+  focusTarget,
+  mapMode,
+}: {
+  focusTarget: { lat: number; lng: number } | null;
+  mapMode: GpsMapMode;
+}) {
   const map = useMap();
 
   useEffect(() => {
@@ -171,6 +181,12 @@ function MapFocusController({ focusTarget }: { focusTarget: { lat: number; lng: 
       map.setZoom(11);
     }
   }, [map, focusTarget]);
+
+  useEffect(() => {
+    if (map) {
+      map.setMapTypeId(mapMode);
+    }
+  }, [map, mapMode]);
 
   return null;
 }
@@ -197,6 +213,18 @@ export const LiveGpsMap: React.FC<LiveGpsMapProps> = ({
   const [selectedAnchor, setSelectedAnchor] = useState<AdvancedMarkerRefInstance | null>(null);
   const [focusTarget, setFocusTarget] = useState<{ lat: number; lng: number } | null>(null);
   const [mapsFailed, setMapsFailed] = useState(false);
+  const [mapMode, setMapMode] = useState<GpsMapMode>('roadmap');
+
+  const gpsModeOptions: {
+    id: GpsMapMode;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }[] = [
+    { id: 'roadmap', label: 'Jalan', icon: MapIcon },
+    { id: 'satellite', label: 'Satelit', icon: Globe },
+    { id: 'hybrid', label: 'Hibrid', icon: Layers },
+    { id: 'terrain', label: 'Medan', icon: Mountain },
+  ];
 
   useEffect(() => {
     setMapsFailed(false);
@@ -361,9 +389,37 @@ export const LiveGpsMap: React.FC<LiveGpsMapProps> = ({
 
   return (
     <div className="h-[calc(100dvh-7rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] md:h-[calc(100dvh-5rem-env(safe-area-inset-top,0px))] min-h-[380px] w-full relative overflow-hidden md:rounded-2xl md:border md:border-neutral-200 md:dark:border-neutral-800 bg-neutral-100 dark:bg-neutral-950">
+      {/* Floating GPS Map Mode Switcher (Jalan / Satelit / Hibrid / Medan) */}
+      <div
+        role="group"
+        aria-label="Pilihan Mode Peta GPS"
+        className="absolute top-3 right-3 z-20 flex items-center gap-1 rounded-xl border border-neutral-200/90 dark:border-neutral-700/90 bg-white/95 dark:bg-neutral-950/90 p-1 shadow-lg backdrop-blur-md no-print"
+      >
+        {gpsModeOptions.map((opt) => {
+          const Icon = opt.icon;
+          const active = mapMode === opt.id;
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => setMapMode(opt.id)}
+              aria-pressed={active}
+              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-bold transition-colors whitespace-nowrap ${
+                active
+                  ? 'bg-[#09090B] text-[#FFE600] dark:bg-[#FFE600] dark:text-[#09090B] shadow-sm'
+                  : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5 shrink-0" />
+              <span>{opt.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
       {/* Real-time SOS Responder Tracking & ETA Panel (opened via blinking header SOS icon) */}
       {sosHudOpen && activeSosAlerts.length > 0 && (
-        <div className="absolute top-3 left-3 z-20 w-[calc(100%-1.5rem)] max-w-[320px] rounded-2xl border border-[#EF1010]/70 bg-[#09090B]/95 text-white shadow-xl backdrop-blur-md overflow-hidden">
+        <div className="absolute top-14 sm:top-3 left-3 z-20 w-[calc(100%-1.5rem)] max-w-[320px] rounded-2xl border border-[#EF1010]/70 bg-[#09090B]/95 text-white shadow-xl backdrop-blur-md overflow-hidden">
           <div className="w-full px-3 py-2 flex items-center justify-between gap-2 bg-[#EF1010] border-b border-[#FFE600]/60">
             <span className="flex items-center gap-1.5 text-xs font-bold whitespace-nowrap">
               <ShieldAlert className="w-3.5 h-3.5 text-[#FFE600] shrink-0" />
@@ -500,6 +556,7 @@ export const LiveGpsMap: React.FC<LiveGpsMapProps> = ({
               defaultCenter={DEFAULT_CENTER}
               defaultZoom={7}
               mapId="DEMO_MAP_ID"
+              mapTypeId={mapMode}
               gestureHandling="greedy"
               colorScheme={darkMode ? 'DARK' : 'LIGHT'}
               internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
@@ -518,7 +575,7 @@ export const LiveGpsMap: React.FC<LiveGpsMapProps> = ({
                 setIsPickingOnMap(false);
               }}
             >
-              <MapFocusController focusTarget={focusTarget} />
+              <MapFocusController focusTarget={focusTarget} mapMode={mapMode} />
 
               {/* Real-time Responder -> SOS Route Polylines */}
               {responderTracks.map((tr) => (
@@ -677,6 +734,7 @@ export const LiveGpsMap: React.FC<LiveGpsMapProps> = ({
         <InteractiveOsmMap
           defaultCenter={DEFAULT_CENTER}
           darkMode={darkMode}
+          mapMode={mapMode}
           members={members}
           responderByMemberId={responderByMemberId}
           responderTracks={responderTracks}
@@ -822,7 +880,7 @@ export const LiveGpsMap: React.FC<LiveGpsMapProps> = ({
                   type="button"
                   onClick={() => setSelectedMember(m)}
                   style={{ left: `${pos.x}%`, top: `${pos.y}%` }}
-                  className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-lg border px-2 py-1 text-[11px] font-bold shadow-lg transition-transform hover:scale-110 ${
+                  className={`absolute -translate-x-1/2 -translate-y-1/2 inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-bold shadow-lg transition-transform hover:scale-110 ${
                     m.tripStatus === 'sos'
                       ? 'bg-red-600 text-white border-yellow-300'
                       : resp
@@ -832,7 +890,14 @@ export const LiveGpsMap: React.FC<LiveGpsMapProps> = ({
                       : 'bg-white text-neutral-950 border-neutral-800'
                   }`}
                 >
-                  {m.callsign}
+                  {m.tripStatus === 'sos' ? (
+                    <AlertTriangle className="w-3 h-3 shrink-0" />
+                  ) : (
+                    <Car className="w-3 h-3 shrink-0" />
+                  )}
+                  <span className="whitespace-nowrap max-w-[140px] truncate">
+                    {m.name?.trim() || m.callsign}
+                  </span>
                   {resp ? ` · ${resp.etaMinutes}m` : ''}
                 </button>
               );

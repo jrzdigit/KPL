@@ -4,6 +4,8 @@ export type MemberRole = 'admin' | 'pengurus' | 'member';
 
 export type TripStatus = 'on_trip' | 'resting' | 'standby' | 'sos';
 
+export type GpsMapMode = 'roadmap' | 'satellite' | 'hybrid' | 'terrain';
+
 export interface Member {
   id: string;
   name: string;

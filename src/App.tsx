@@ -59,6 +59,8 @@ import {
   formatFirebaseError,
   getFirebaseDiagnostics,
   rtdbAddDailyLog,
+  rtdbAdminClearSalesHistory,
+  rtdbAdminDeleteOrder,
   rtdbAdminReviewProduct,
   rtdbAdminUpdateMember,
   rtdbCheckoutOrder,
@@ -756,6 +758,22 @@ export default function App() {
     );
   };
 
+  const handleAdminDeleteOrder = async (orderId: string) => {
+    if (!currentUser) return;
+    await rtdbAdminDeleteOrder(orderId, currentUser);
+    pushToast('Riwayat Penjualan Dihapus', 'Catatan pesanan & transaksi terkait telah dihapus.', 'order');
+  };
+
+  const handleAdminClearSalesHistory = async () => {
+    if (!currentUser) return;
+    const count = await rtdbAdminClearSalesHistory(currentUser);
+    pushToast(
+      'Riwayat Penjualan Dibersihkan',
+      `${count} riwayat pesanan penjualan beserta ringkasan pendapatan telah dihapus.`,
+      'order'
+    );
+  };
+
   const handleSyncIntegration = async (integrationId: string, endpointUrl?: string) => {
     const updated = await rtdbSyncIntegration(integrationId, endpointUrl);
     setIntegrations((prev) => prev.map((i) => (i.id === updated.id ? updated : i)));
@@ -1353,6 +1371,8 @@ export default function App() {
                   onOpenAuthModal={() => setAuthModalOpen(true)}
                   onAdminUpdateMember={handleAdminUpdateMember}
                   onAdminReviewProduct={handleAdminReviewProduct}
+                  onAdminDeleteOrder={handleAdminDeleteOrder}
+                  onAdminClearSalesHistory={handleAdminClearSalesHistory}
                   onUpdateOrderStatus={handleUpdateOrderStatus}
                   onResolveSos={handleResolveSos}
                   onSyncIntegration={handleSyncIntegration}

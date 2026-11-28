@@ -1373,6 +1373,104 @@ export async function rtdbAdminUpdateMember(
   await update(ref(db, 'kpl'), updates);
 }
 
+export async function rtdbAdminDeleteOrder(
+  orderId: string,
+  actor: Member
+): Promise<void> {
+  if (actor.role !== 'admin') {
+    throw new Error('Hanya Admin yang dapat menghapus riwayat penjualan.');
+  }
+  const db = getFirebaseDb();
+  const kplSnap = await get(ref(db, 'kpl'));
+  if (!kplSnap.exists()) return;
+  const kpl = (kplSnap.val() || {}) as Record<string, any>;
+
+  const ordersMap = (kpl.orders || {}) as Record<string, Order>;
+  const targetOrder = ordersMap[orderId];
+  if (!targetOrder) {
+    throw new Error('Riwayat pesanan tidak ditemukan.');
+  }
+
+  const updates: Record<string, any> = {
+    [`orders/${orderId}`]: null,
+  };
+
+  // Remove associated buyer purchase & seller sale_income transactions
+  const transactionsMap = (kpl.transactions || {}) as Record<string, WalletTransaction>;
+  for (const [txKey, tx] of Object.entries(transactionsMap)) {
+    if (
+      tx &&
+      tx.reference === targetOrder.orderNumber &&
+      (tx.type === 'purchase' || tx.type === 'sale_income')
+    ) {
+      updates[`transactions/${txKey}`] = null;
+    }
+  }
+
+  // Adjust monthly sales series totals if matched
+  const orderMonth = new Date(targetOrder.createdAt).toLocaleDateString('id-ID', { month: 'short' });
+  const currentSeries = toList<{ month: string; revenue: number; orders: number; trips: number }>(
+    kpl.salesMonthlySeries
+  );
+  const mIdx = currentSeries.findIndex((s) => s.month === orderMonth);
+  if (mIdx !== -1) {
+    currentSeries[mIdx] = {
+      ...currentSeries[mIdx],
+      revenue: Math.max(0, (currentSeries[mIdx].revenue || 0) - (targetOrder.totalAmount || 0)),
+      orders: Math.max(0, (currentSeries[mIdx].orders || 0) - 1),
+    };
+    updates.salesMonthlySeries = currentSeries;
+  }
+
+  await update(ref(db, 'kpl'), updates);
+}
+
+export async function rtdbAdminClearSalesHistory(actor: Member): Promise<number> {
+  if (actor.role !== 'admin') {
+    throw new Error('Hanya Admin yang dapat menghapus seluruh riwayat penjualan.');
+  }
+  const db = getFirebaseDb();
+  const kplSnap = await get(ref(db, 'kpl'));
+  if (!kplSnap.exists()) return 0;
+  const kpl = (kplSnap.val() || {}) as Record<string, any>;
+
+  const ordersMap = (kpl.orders || {}) as Record<string, Order>;
+  const deletedCount = Object.keys(ordersMap).length;
+
+  const updates: Record<string, any> = {
+    orders: null,
+  };
+
+  // Remove all sales/purchase wallet transactions while keeping wallet topups intact
+  const transactionsMap = (kpl.transactions || {}) as Record<string, WalletTransaction>;
+  for (const [txKey, tx] of Object.entries(transactionsMap)) {
+    if (tx && (tx.type === 'purchase' || tx.type === 'sale_income')) {
+      updates[`transactions/${txKey}`] = null;
+    }
+  }
+
+  // Reset product soldCount counters
+  const productsMap = (kpl.products || {}) as Record<string, Product>;
+  for (const prodId of Object.keys(productsMap)) {
+    updates[`products/${prodId}/soldCount`] = 0;
+  }
+
+  // Reset monthly revenue and order counts (keep trip counts intact)
+  const currentSeries = toList<{ month: string; revenue: number; orders: number; trips: number }>(
+    kpl.salesMonthlySeries
+  );
+  if (currentSeries.length > 0) {
+    updates.salesMonthlySeries = currentSeries.map((entry) => ({
+      ...entry,
+      revenue: 0,
+      orders: 0,
+    }));
+  }
+
+  await update(ref(db, 'kpl'), updates);
+  return deletedCount;
+}
+
 export async function rtdbSyncIntegration(
   integrationId: string,
   endpointUrl?: string

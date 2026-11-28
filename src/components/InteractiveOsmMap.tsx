@@ -2,7 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { CheckCircle2, Compass, X } from 'lucide-react';
-import { Member, Order, SosAlert } from '../types';
+import { GpsMapMode, Member, Order, SosAlert } from '../types';
 import { Dictionary } from '../i18n/translations';
 import { formatDistance } from '../lib/geo';
 import { CompassTarget } from './CompassOverlay';
@@ -25,6 +25,7 @@ export interface OsmResponderTrackItem {
 interface InteractiveOsmMapProps {
   defaultCenter: { lat: number; lng: number };
   darkMode: boolean;
+  mapMode: GpsMapMode;
   members: Member[];
   responderByMemberId: Record<string, OsmResponderTrackItem>;
   responderTracks: OsmResponderTrackItem[];
@@ -62,7 +63,7 @@ function createMemberMarkerIcon(
 ): L.DivIcon {
   const isSos = member.tripStatus === 'sos';
   const isOnTrip = member.tripStatus === 'on_trip';
-  const heading = Number.isFinite(member.heading) ? Math.round(member.heading) : 0;
+  const displayName = member.name?.trim() || member.callsign;
 
   let badgeClasses = darkMode
     ? 'bg-white text-neutral-950 border-neutral-950'
@@ -80,7 +81,7 @@ function createMemberMarkerIcon(
 
   const iconSvg = isSos
     ? `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>`
-    : `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;transform:rotate(${heading}deg)"><polygon points="3 11 22 2 13 21 11 13 3 11"/></svg>`;
+    : `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0"><path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2"/><circle cx="7" cy="17" r="2"/><path d="M9 17h6"/><circle cx="17" cy="17" r="2"/></svg>`;
 
   const etaBadge = respondingInfo
     ? `<span class="font-mono-tabular text-[10px] bg-red-600 text-white rounded px-1 whitespace-nowrap">ETA ${Math.round(
@@ -92,7 +93,7 @@ function createMemberMarkerIcon(
     <div class="flex flex-col items-center cursor-pointer select-none">
       <div class="flex items-center gap-1.5 rounded-lg border-2 px-2 py-1 text-[11px] font-bold shadow-md ${badgeClasses}">
         ${iconSvg}
-        <span class="font-mono-tabular whitespace-nowrap">${escapeHtml(member.callsign)}</span>
+        <span class="whitespace-nowrap max-w-[150px] truncate">${escapeHtml(displayName)}</span>
         ${etaBadge}
       </div>
       <div class="h-2 w-0.5 ${stemColor}"></div>
@@ -102,14 +103,15 @@ function createMemberMarkerIcon(
   return L.divIcon({
     html,
     className: 'kpl-leaflet-pin',
-    iconSize: [120, 38],
-    iconAnchor: [60, 36],
+    iconSize: [180, 40],
+    iconAnchor: [90, 38],
   });
 }
 
 export const InteractiveOsmMap: React.FC<InteractiveOsmMapProps> = ({
   defaultCenter,
   darkMode,
+  mapMode,
   members,
   responderByMemberId,
   responderTracks,
@@ -132,7 +134,7 @@ export const InteractiveOsmMap: React.FC<InteractiveOsmMapProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
-  const tileLayerRef = useRef<L.TileLayer | null>(null);
+  const tileGroupRef = useRef<L.LayerGroup | null>(null);
   const overlaysRef = useRef<L.LayerGroup | null>(null);
   const hasFittedInitialRef = useRef(false);
 
@@ -160,6 +162,9 @@ export const InteractiveOsmMap: React.FC<InteractiveOsmMapProps> = ({
 
     L.control.zoom({ position: 'bottomleft' }).addTo(map);
 
+    const tileGroup = L.layerGroup().addTo(map);
+    tileGroupRef.current = tileGroup;
+
     const overlays = L.layerGroup().addTo(map);
     overlaysRef.current = overlays;
     mapRef.current = map;
@@ -185,7 +190,7 @@ export const InteractiveOsmMap: React.FC<InteractiveOsmMapProps> = ({
       resizeObserver.disconnect();
       map.remove();
       mapRef.current = null;
-      tileLayerRef.current = null;
+      tileGroupRef.current = null;
       overlaysRef.current = null;
       hasFittedInitialRef.current = false;
     };
@@ -198,42 +203,85 @@ export const InteractiveOsmMap: React.FC<InteractiveOsmMapProps> = ({
     el.style.cursor = isPickingOnMap ? 'crosshair' : '';
   }, [isPickingOnMap]);
 
-  // Update Street Map Tile Layer (Keyless OpenStreetMap primary with Esri World Street Map fallback)
+  // Update Map Tile Layers based on selected GPS Map Mode (roadmap | satellite | hybrid | terrain)
   useEffect(() => {
     const map = mapRef.current;
-    if (!map) return;
+    const tileGroup = tileGroupRef.current;
+    if (!map || !tileGroup) return;
 
-    if (tileLayerRef.current) {
-      map.removeLayer(tileLayerRef.current);
-      tileLayerRef.current = null;
+    tileGroup.clearLayers();
+    let fallbackApplied = false;
+
+    if (mapMode === 'satellite' || mapMode === 'hybrid') {
+      const imageryLayer = L.tileLayer(
+        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+        {
+          maxZoom: 19,
+          attribution: 'Tiles &copy; Esri &mdash; Maxar, Earthstar Geographics',
+        }
+      );
+      imageryLayer.addTo(tileGroup);
+
+      if (mapMode === 'hybrid') {
+        L.tileLayer(
+          'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}',
+          {
+            maxZoom: 19,
+            opacity: 0.85,
+          }
+        ).addTo(tileGroup);
+        L.tileLayer(
+          'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+          {
+            maxZoom: 19,
+          }
+        ).addTo(tileGroup);
+      }
+      return;
     }
 
-    let fallbackApplied = false;
-    const layer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    if (mapMode === 'terrain') {
+      const topoLayer = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
+        maxZoom: 17,
+        attribution: 'Map data: &copy; OpenStreetMap contributors, SRTM | Style: &copy; OpenTopoMap',
+      });
+      topoLayer.on('tileerror', () => {
+        if (fallbackApplied || !tileGroupRef.current) return;
+        fallbackApplied = true;
+        tileGroupRef.current.clearLayers();
+        L.tileLayer(
+          'https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}',
+          {
+            maxZoom: 19,
+            attribution: 'Tiles &copy; Esri',
+          }
+        ).addTo(tileGroupRef.current);
+      });
+      topoLayer.addTo(tileGroup);
+      return;
+    }
+
+    // Default: 'roadmap' (Keyless OpenStreetMap primary with Esri World Street Map fallback)
+    const roadLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 19,
       attribution: '&copy; OpenStreetMap contributors',
     });
 
-    layer.on('tileerror', () => {
-      if (fallbackApplied || !mapRef.current) return;
+    roadLayer.on('tileerror', () => {
+      if (fallbackApplied || !tileGroupRef.current) return;
       fallbackApplied = true;
-      if (tileLayerRef.current) {
-        mapRef.current.removeLayer(tileLayerRef.current);
-      }
-      const esriLayer = L.tileLayer(
+      tileGroupRef.current.clearLayers();
+      L.tileLayer(
         'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
         {
           maxZoom: 19,
           attribution: 'Tiles &copy; Esri',
         }
-      );
-      esriLayer.addTo(mapRef.current);
-      tileLayerRef.current = esriLayer;
+      ).addTo(tileGroupRef.current);
     });
 
-    layer.addTo(map);
-    tileLayerRef.current = layer;
-  }, []);
+    roadLayer.addTo(tileGroup);
+  }, [mapMode]);
 
   // Pan/zoom on explicit focusTarget
   useEffect(() => {
@@ -362,7 +410,7 @@ export const InteractiveOsmMap: React.FC<InteractiveOsmMapProps> = ({
     <div className="relative h-full w-full isolate z-0">
       <div
         ref={containerRef}
-        className={`h-full w-full z-0 ${darkMode ? 'kpl-leaflet-dark' : ''}`}
+        className={`h-full w-full z-0 ${darkMode && mapMode === 'roadmap' ? 'kpl-leaflet-dark' : ''}`}
       />
 
       {selectedMember && (
