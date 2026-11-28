@@ -63,13 +63,16 @@ const INITIAL_ERROR_STATE: BoundaryState = {
   timestamp: '',
 };
 
-function isIgnorableNoise(message: string): boolean {
+function isIgnorableNoise(message: string, sourceOrStack = ''): boolean {
   const lower = message.toLowerCase();
+  const srcLower = sourceOrStack.toLowerCase();
   return (
     lower.includes('resizeobserver loop') ||
     lower.includes('websocket') ||
     lower.includes('hmr') ||
-    lower.includes('script error.')
+    lower.includes('script error.') ||
+    srcLower.includes('@vite/client') ||
+    lower.includes('sendbeforeconnecterror')
   );
 }
 
@@ -141,7 +144,8 @@ class RootErrorBoundary extends React.Component<{ children: React.ReactNode }, B
 
   private handleWindowError = (event: ErrorEvent) => {
     const msg = event.error?.message || event.message || 'Kesalahan runtime JavaScript.';
-    if (isIgnorableNoise(msg)) return;
+    const src = event.error?.stack || event.filename || '';
+    if (isIgnorableNoise(msg, src)) return;
     this.setState({
       hasError: true,
       phase: 'runtime',
@@ -162,13 +166,14 @@ class RootErrorBoundary extends React.Component<{ children: React.ReactNode }, B
         : typeof reason === 'string'
         ? reason
         : 'Promise async gagal tanpa handler.';
-    if (isIgnorableNoise(msg)) return;
+    const stack = reason instanceof Error && reason.stack ? reason.stack : '';
+    if (isIgnorableNoise(msg, stack)) return;
     this.setState({
       hasError: true,
       phase: 'rejection',
       name: reason instanceof Error ? reason.name : 'UnhandledRejection',
       message: msg,
-      stack: reason instanceof Error && reason.stack ? reason.stack : '',
+      stack,
       timestamp: new Date().toISOString(),
     });
   };
