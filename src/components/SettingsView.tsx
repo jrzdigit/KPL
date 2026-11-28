@@ -500,7 +500,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 {isOnline ? t.onlineStatus : t.offlineStatus}
               </div>
               <div className="text-xs text-neutral-500 font-mono-tabular">
-                {wsConnected ? 'WebSocket Live' : 'Mode Cache Lokal'} · Antrean:{' '}
+                {wsConnected ? 'Firebase RTDB Live' : 'Mode Cache Lokal'} · Antrean:{' '}
                 {offlineQueue.length}
               </div>
             </div>

@@ -51,6 +51,29 @@ import { AnalyticsReportView } from './components/AnalyticsReportView';
 import { AdminDashboardView } from './components/AdminDashboardView';
 import { SettingsView } from './components/SettingsView';
 import { AuthModal } from './components/AuthModal';
+import {
+  ensureInitialRtdbState,
+  rtdbAddDailyLog,
+  rtdbAdminUpdateMember,
+  rtdbCheckoutOrder,
+  rtdbClaimAdmin,
+  rtdbCreateProduct,
+  rtdbLogin,
+  rtdbRegister,
+  rtdbResolveSos,
+  rtdbRespondSos,
+  rtdbSendChat,
+  rtdbSyncIntegration,
+  rtdbSyncOfflineQueue,
+  rtdbTopupWallet,
+  rtdbTriggerSos,
+  rtdbUpdateGps,
+  rtdbUpdateOrderStatus,
+  rtdbUpdateProductStock,
+  rtdbUpdateSelfProfile,
+  subscribeKplData,
+  subscribeRtdbConnection,
+} from './lib/firebaseRtdb';
 
 type NavTab = 'map' | 'market' | 'chat' | 'members' | 'analytics' | 'admin' | 'settings';
 
@@ -139,7 +162,7 @@ export default function App() {
         (variant === 'sos' || variant === 'order')
       ) {
         try {
-          new Notification(title, { body, icon: '/pwa-192x192.png' });
+          new Notification(title, { body, icon: './pwa-192x192.png' });
         } catch {
           // Ignore notification errors in restricted contexts
         }
@@ -167,80 +190,32 @@ export default function App() {
     );
   };
 
-  const apiFetch = useCallback(
-    async (url: string, options: RequestInit = {}, overrideToken?: string | null) => {
-      const token = overrideToken !== undefined ? overrideToken : authToken;
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        ...(options.headers as Record<string, string>),
-      };
-      if (token) {
-        headers.Authorization = `Bearer ${token}`;
-      }
-      const res = await fetch(url, { ...options, headers });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data.error || `Permintaan gagal (${res.status})`);
-      }
-      return data;
-    },
-    [authToken]
-  );
+  const knownSosIdsRef = useRef<Set<string>>(new Set());
+  const knownOrderStagesRef = useRef<Map<string, OrderStage>>(new Map());
 
-  const loadBootstrap = useCallback(
-    async (tokenToUse?: string | null) => {
-      try {
-        const cfg = await fetch('/api/public-config').then((r) => r.json());
-        if (cfg.mapsApiKey) {
-          setMapsApiKey(cfg.mapsApiKey);
-        }
-        setAdminClaimed(Boolean(cfg.adminClaimed));
-
-        const data = await apiFetch('/api/bootstrap', {}, tokenToUse);
-        setAdminClaimed(Boolean(data.adminClaimed));
-        setMembers(data.members || []);
-        setSosAlerts(data.sosAlerts || []);
-        setProducts(data.products || []);
-        setOrders(data.orders || []);
-        setTransactions(data.transactions || []);
-        setChatMessages(data.chatMessages || []);
-        setDailyLogs(data.dailyLogs || []);
-        setIntegrations(data.integrations || []);
-        setSalesSeries(data.salesMonthlySeries || []);
-
-        saveOfflineSnapshot(data);
-      } catch {
-        const cached = loadOfflineSnapshot<any>();
-        if (cached?.data) {
-          setMembers(cached.data.members || []);
-          setSosAlerts(cached.data.sosAlerts || []);
-          setProducts(cached.data.products || []);
-          setOrders(cached.data.orders || []);
-          setTransactions(cached.data.transactions || []);
-          setChatMessages(cached.data.chatMessages || []);
-          setDailyLogs(cached.data.dailyLogs || []);
-          setSalesSeries(cached.data.salesMonthlySeries || []);
-        }
-      } finally {
-        setLoadingInitial(false);
-      }
-    },
-    [apiFetch]
-  );
-
-  // Initial public config fetch (members must log in or register on entry)
+  // Initial Firebase RTDB bootstrap + optional server public-config check for Maps key
   useEffect(() => {
     let mounted = true;
     const init = async () => {
       try {
-        const cfg = await fetch('/api/public-config').then((r) => r.json());
-        if (!mounted) return;
-        if (cfg.mapsApiKey) {
-          setMapsApiKey(cfg.mapsApiKey);
+        const [{ adminClaimed: claimed }] = await Promise.all([
+          ensureInitialRtdbState().catch(() => ({ adminClaimed: true })),
+          fetch('./api/public-config')
+            .then(async (r) => {
+              const ct = r.headers.get('content-type') || '';
+              if (!r.ok || !ct.includes('application/json')) return null;
+              return r.json();
+            })
+            .then((cfg) => {
+              if (mounted && cfg?.mapsApiKey) {
+                setMapsApiKey(cfg.mapsApiKey);
+              }
+            })
+            .catch(() => null),
+        ]);
+        if (mounted) {
+          setAdminClaimed(claimed);
         }
-        setAdminClaimed(Boolean(cfg.adminClaimed));
-      } catch {
-        // Offline or unreachable at startup
       } finally {
         if (mounted) {
           setLoadingInitial(false);
@@ -253,164 +228,126 @@ export default function App() {
     };
   }, []);
 
-  // WebSocket Real-time Connection (authenticated via initial JSON auth frame)
+  // Track live Firebase Realtime Database connection status
   useEffect(() => {
-    if (!isOnline || !authToken) {
+    if (!isOnline) {
       setWsConnected(false);
       return;
     }
+    const unsubConn = subscribeRtdbConnection((connected) => {
+      setWsConnected(connected);
+    });
+    return () => unsubConn();
+  }, [isOnline]);
 
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/ws`;
-    let socket: WebSocket;
-    let reconnectTimer: number | undefined;
-    let disposed = false;
+  // Real-time Firebase Realtime Database listener when authenticated
+  const currentUserId = currentUser?.id;
+  const currentUserRole = currentUser?.role;
+  useEffect(() => {
+    if (!currentUserId || !currentUserRole || !authToken) return;
 
-    const connect = () => {
-      if (disposed) return;
-      socket = new WebSocket(wsUrl);
-      wsRef.current = socket;
+    let firstEmit = true;
+    const unsubData = subscribeKplData(currentUserId, currentUserRole, (snapshot, updatedSelf) => {
+      setAdminClaimed(snapshot.adminClaimed);
+      setMembers(snapshot.members);
+      setSosAlerts(snapshot.sosAlerts);
+      setProducts(snapshot.products);
+      setOrders(snapshot.orders);
+      setTransactions(snapshot.transactions);
+      setChatMessages(snapshot.chatMessages);
+      setDailyLogs(snapshot.dailyLogs);
+      setIntegrations(snapshot.integrations);
+      setSalesSeries(snapshot.salesMonthlySeries);
+      if (updatedSelf) {
+        setCurrentUser(updatedSelf);
+      }
 
-      socket.onopen = () => {
-        socket.send(JSON.stringify({ type: 'auth', token: authToken }));
-        setWsConnected(true);
-      };
-      socket.onclose = () => {
-        setWsConnected(false);
-        if (!disposed) {
-          reconnectTimer = window.setTimeout(connect, 3000);
-        }
-      };
-      socket.onmessage = (event) => {
-        try {
-          const msg = JSON.parse(event.data) as { event: string; data: any };
-          switch (msg.event) {
-            case 'gps:updated':
-            case 'member:updated': {
-              const updated = msg.data as Member;
-              setMembers((prev) => prev.map((m) => (m.id === updated.id ? { ...m, ...updated } : m)));
-              setCurrentUser((prev) => (prev && prev.id === updated.id ? { ...prev, ...updated } : prev));
-              break;
-            }
-            case 'member:created': {
-              const created = msg.data as Member;
-              setMembers((prev) => (prev.some((m) => m.id === created.id) ? prev : [...prev, created]));
-              break;
-            }
-            case 'sos:created': {
-              const alert = msg.data as SosAlert;
-              setSosAlerts((prev) =>
-                prev.some((s) => s.id === alert.id) ? prev : [alert, ...prev]
-              );
-              pushToast(
-                `DARURAT SOS · ${alert.callsign}`,
-                `${alert.memberName}: ${alert.message}`,
-                'sos'
-              );
-              break;
-            }
-            case 'sos:updated': {
-              const alert = msg.data as SosAlert;
-              setSosAlerts((prev) => prev.map((s) => (s.id === alert.id ? alert : s)));
-              break;
-            }
-            case 'chat:message': {
-              const chat = msg.data as ChatMessage;
-              setChatMessages((prev) =>
-                prev.some((c) => c.id === chat.id) ? prev : [...prev, chat]
-              );
-              break;
-            }
-            case 'product:created': {
-              const prod = msg.data as Product;
-              setProducts((prev) => (prev.some((p) => p.id === prod.id) ? prev : [prod, ...prev]));
-              break;
-            }
-            case 'product:updated': {
-              const prod = msg.data as Product;
-              setProducts((prev) => prev.map((p) => (p.id === prod.id ? prod : p)));
-              break;
-            }
-            case 'order:created': {
-              const ord = msg.data as Order;
-              setOrders((prev) => (prev.some((o) => o.id === ord.id) ? prev : [ord, ...prev]));
-              pushToast(
-                `Pesanan Baru · ${ord.orderNumber}`,
-                `${ord.buyerName} menyelesaikan pembayaran ${ord.paymentMethod.toUpperCase()}`,
-                'order'
-              );
-              break;
-            }
-            case 'order:updated': {
-              const ord = msg.data as Order;
-              setOrders((prev) => prev.map((o) => (o.id === ord.id ? ord : o)));
-              pushToast(
-                `Update Paket · ${ord.orderNumber}`,
-                `Status paket berubah menjadi: ${ord.stage.toUpperCase()}`,
-                'order'
-              );
-              break;
-            }
-            case 'log:created': {
-              const log = msg.data as DailyActivityLog;
-              setDailyLogs((prev) => (prev.some((l) => l.id === log.id) ? prev : [log, ...prev]));
-              break;
-            }
-            case 'integration:synced': {
-              pushToast(
-                'Sinkronisasi API Selesai',
-                `${msg.data.name}: ${msg.data.syncedCount} SKU tersinkron.`,
-                'sync'
-              );
-              break;
-            }
+      if (firstEmit) {
+        knownSosIdsRef.current = new Set(snapshot.sosAlerts.map((s) => s.id));
+        knownOrderStagesRef.current = new Map(snapshot.orders.map((o) => [o.id, o.stage]));
+        firstEmit = false;
+      } else {
+        for (const alert of snapshot.sosAlerts) {
+          if (!knownSosIdsRef.current.has(alert.id) && alert.status !== 'resolved') {
+            knownSosIdsRef.current.add(alert.id);
+            pushToast(
+              `DARURAT SOS · ${alert.callsign}`,
+              `${alert.memberName}: ${alert.message}`,
+              'sos'
+            );
           }
-        } catch {
-          // Ignore malformed ws message
         }
-      };
-    };
+        for (const ord of snapshot.orders) {
+          const prevStage = knownOrderStagesRef.current.get(ord.id);
+          if (!prevStage) {
+            knownOrderStagesRef.current.set(ord.id, ord.stage);
+            pushToast(
+              `Pesanan Baru · ${ord.orderNumber}`,
+              `${ord.buyerName} menyelesaikan pembayaran ${ord.paymentMethod.toUpperCase()}`,
+              'order'
+            );
+          } else if (prevStage !== ord.stage) {
+            knownOrderStagesRef.current.set(ord.id, ord.stage);
+            pushToast(
+              `Update Paket · ${ord.orderNumber}`,
+              `Status paket berubah menjadi: ${ord.stage.toUpperCase()}`,
+              'order'
+            );
+          }
+        }
+      }
 
-    connect();
-    return () => {
-      disposed = true;
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      wsRef.current?.close();
-    };
-  }, [isOnline, authToken, pushToast]);
+      saveOfflineSnapshot(snapshot);
+    });
 
-  // Automatic Offline Queue Sync when returning online
+    return () => unsubData();
+  }, [currentUserId, currentUserRole, authToken, pushToast]);
+
+  // Fallback to cached snapshot only if starting offline
+  useEffect(() => {
+    if (!isOnline && currentUser) {
+      const cached = loadOfflineSnapshot<any>();
+      if (cached?.data) {
+        setMembers(cached.data.members || []);
+        setSosAlerts(cached.data.sosAlerts || []);
+        setProducts(cached.data.products || []);
+        setOrders(cached.data.orders || []);
+        setTransactions(cached.data.transactions || []);
+        setChatMessages(cached.data.chatMessages || []);
+        setDailyLogs(cached.data.dailyLogs || []);
+        setSalesSeries(cached.data.salesMonthlySeries || []);
+      }
+    }
+  }, [isOnline, currentUser]);
+
+  // Automatic Offline Queue Sync to Firebase RTDB when returning online
   const handleSyncOfflineQueue = useCallback(async () => {
     const queue = getOfflineQueue();
-    if (!isOnline || queue.length === 0 || !authToken) return;
+    if (!isOnline || queue.length === 0 || !authToken || !currentUser) return;
     setIsSyncing(true);
     try {
-      const res = await apiFetch('/api/sync', {
-        method: 'POST',
-        body: JSON.stringify({ queue }),
-      });
+      const synced = await rtdbSyncOfflineQueue(currentUser, queue);
       clearOfflineQueue();
       setOfflineQueue([]);
       pushToast(
         'Sinkronisasi Awan Selesai',
-        `${res.synced} aktivitas offline berhasil disinkronkan ke server.`,
+        `${synced} aktivitas offline berhasil disinkronkan ke Firebase.`,
         'sync'
       );
-      await loadBootstrap();
     } catch {
       // Keep queue intact for next retry
     } finally {
       setIsSyncing(false);
     }
-  }, [isOnline, authToken, apiFetch, pushToast, loadBootstrap]);
+  }, [isOnline, authToken, currentUser, pushToast]);
 
   useEffect(() => {
-    if (isOnline && offlineQueue.length > 0 && authToken) {
+    if (isOnline && offlineQueue.length > 0 && authToken && currentUser) {
       handleSyncOfflineQueue();
     }
-  }, [isOnline, offlineQueue.length, authToken, handleSyncOfflineQueue]);
+  }, [isOnline, offlineQueue.length, authToken, currentUser, handleSyncOfflineQueue]);
 
-  // Live Browser Geolocation Sharing
+  // Live Browser Geolocation Sharing -> Firebase RTDB
   const handleToggleShareGps = () => {
     if (isSharingGps) {
       if (geoWatchIdRef.current !== null && navigator.geolocation) {
@@ -432,6 +369,7 @@ export default function App() {
 
     geoWatchIdRef.current = navigator.geolocation.watchPosition(
       async (pos) => {
+        if (!currentUser) return;
         const lat = pos.coords.latitude;
         const lng = pos.coords.longitude;
         const speedKmh = pos.coords.speed ? Math.round(pos.coords.speed * 3.6) : 58;
@@ -443,10 +381,7 @@ export default function App() {
         }
 
         try {
-          await apiFetch('/api/trips/gps', {
-            method: 'POST',
-            body: JSON.stringify({ lat, lng, speedKmh, heading, tripStatus: 'on_trip' }),
-          });
+          await rtdbUpdateGps(currentUser.id, { lat, lng, speedKmh, heading, tripStatus: 'on_trip' });
         } catch {
           // Ignore transient GPS upload errors
         }
@@ -466,7 +401,7 @@ export default function App() {
     };
   }, []);
 
-  // Handlers
+  // Handlers backed by Firebase Realtime Database
 
   const handleTriggerSos = async (payload: {
     category: SosCategory;
@@ -474,23 +409,19 @@ export default function App() {
     lat?: number;
     lng?: number;
   }) => {
+    if (!currentUser) return;
     if (!isOnline) {
       setOfflineQueue(enqueueOfflineAction('sos', payload));
       pushToast('SOS Antre Offline', 'Sinyal SOS disimpan dan segera dikirim saat internet pulih.', 'sos');
       return;
     }
-    await apiFetch('/api/sos', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+    await rtdbTriggerSos(currentUser, payload);
   };
 
   const handleRespondSos = async (sosId: string) => {
+    if (!currentUser) return;
     try {
-      await apiFetch(`/api/sos/${sosId}/respond`, {
-        method: 'POST',
-        body: JSON.stringify({}),
-      });
+      await rtdbRespondSos(sosId, currentUser);
       pushToast('Bantuan Terdaftar', 'Status "Menuju Lokasi" dan ETA real-time disiarkan ke pelapor SOS.', 'sos');
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Gagal mengirim status bantuan SOS.';
@@ -499,11 +430,13 @@ export default function App() {
   };
 
   const handleResolveSos = async (sosId: string) => {
-    await apiFetch(`/api/sos/${sosId}/resolve`, { method: 'POST' });
+    if (!currentUser) return;
+    await rtdbResolveSos(sosId, currentUser);
     pushToast('SOS Selesai', 'Insiden darurat telah ditandai selesai.', 'info');
   };
 
   const handleSendChat = async (channelId: string, plaintext: string, encrypt: boolean) => {
+    if (!currentUser) return;
     const id = `msg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     let ciphertext = '';
     let iv = '';
@@ -529,9 +462,9 @@ export default function App() {
         {
           id,
           channelId,
-          senderId: currentUser?.id || 'offline',
-          senderName: currentUser?.name || 'Saya',
-          senderCallsign: currentUser?.callsign || 'OFFLINE',
+          senderId: currentUser.id,
+          senderName: currentUser.name,
+          senderCallsign: currentUser.callsign,
           isEncrypted: encrypt,
           ciphertext,
           iv,
@@ -542,10 +475,7 @@ export default function App() {
       return;
     }
 
-    await apiFetch('/api/chat', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+    await rtdbSendChat(currentUser, payload);
   };
 
   const handleCreateProduct = async (payload: {
@@ -556,18 +486,14 @@ export default function App() {
     stock: number;
     syncExternal: boolean;
   }) => {
-    await apiFetch('/api/products', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+    if (!currentUser) return;
+    await rtdbCreateProduct(currentUser, payload);
     pushToast('Produk Terbit', `${payload.title} tersedia di Pasar Komunitas.`, 'info');
   };
 
   const handleUpdateStock = async (productId: string, stock: number) => {
-    await apiFetch(`/api/products/${productId}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ stock }),
-    });
+    if (!currentUser) return;
+    await rtdbUpdateProductStock(productId, currentUser, stock);
   };
 
   const handleCheckout = async (payload: {
@@ -575,34 +501,19 @@ export default function App() {
     paymentMethod: PaymentMethod;
     shippingAddress: string;
   }) => {
-    const res = await apiFetch('/api/orders/checkout', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-    if (res.transaction) {
-      setTransactions((prev) => [res.transaction, ...prev]);
-    }
-    if (typeof res.walletBalance === 'number') {
-      setCurrentUser((prev) => (prev ? { ...prev, walletBalance: res.walletBalance } : prev));
-    }
+    if (!currentUser) return;
+    await rtdbCheckoutOrder(currentUser, payload);
   };
 
   const handleUpdateOrderStatus = async (orderId: string, stage: OrderStage, location: string) => {
-    await apiFetch(`/api/orders/${orderId}/status`, {
-      method: 'PATCH',
-      body: JSON.stringify({ stage, location }),
-    });
+    if (!currentUser) return;
+    await rtdbUpdateOrderStatus(orderId, currentUser, stage, location);
   };
 
   const handleTopupWallet = async (amount: number, method: string) => {
-    const res = await apiFetch('/api/wallet/topup', {
-      method: 'POST',
-      body: JSON.stringify({ amount, method }),
-    });
-    setCurrentUser((prev) => (prev ? { ...prev, walletBalance: res.walletBalance } : prev));
-    if (res.transaction) {
-      setTransactions((prev) => [res.transaction, ...prev]);
-    }
+    if (!currentUser) return;
+    const newBalance = await rtdbTopupWallet(currentUser.id, amount, method);
+    setCurrentUser((prev) => (prev ? { ...prev, walletBalance: newBalance } : prev));
     pushToast('Saldo Bertambah', `Top-up ${method} berhasil dicatat.`, 'order');
   };
 
@@ -611,26 +522,20 @@ export default function App() {
     summary: string;
     metricsNote: string;
   }) => {
+    if (!currentUser) return;
     if (!isOnline) {
       setOfflineQueue(enqueueOfflineAction('daily_log', payload));
       pushToast('Laporan Antre Offline', 'Laporan harian akan disinkronkan saat online.', 'sync');
       return;
     }
-    await apiFetch('/api/daily-logs', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+    await rtdbAddDailyLog(currentUser, payload);
     pushToast('Laporan Tersimpan', 'Aktivitas harian pengurus telah dicatat.', 'info');
   };
 
   const handleLogin = async (identifier: string, password: string) => {
-    const res = await apiFetch('/api/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({ identifier, email: identifier, password }),
-    });
+    const res = await rtdbLogin(identifier, password);
     setAuthToken(res.token);
     setCurrentUser(res.member);
-    await loadBootstrap(res.token);
     pushToast('Berhasil Masuk', `Selamat datang, ${res.member.name} (${res.member.callsign})`, 'info');
   };
 
@@ -644,13 +549,9 @@ export default function App() {
     phone: string;
     emergencyContact: string;
   }) => {
-    const res = await apiFetch('/api/auth/register', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+    const res = await rtdbRegister(payload);
     setAuthToken(res.token);
     setCurrentUser(res.member);
-    await loadBootstrap(res.token);
     pushToast('Pendaftaran Berhasil', `Callsign ${res.member.callsign} aktif.`, 'info');
   };
 
@@ -660,8 +561,6 @@ export default function App() {
       geoWatchIdRef.current = null;
     }
     setIsSharingGps(false);
-    wsRef.current?.close();
-    setWsConnected(false);
     setAuthToken(null);
     setCurrentUser(null);
     setMembers([]);
@@ -683,14 +582,10 @@ export default function App() {
   };
 
   const handleClaimAdmin = async (password: string) => {
-    const res = await apiFetch('/api/auth/claim-admin', {
-      method: 'POST',
-      body: JSON.stringify({ password }),
-    });
+    const res = await rtdbClaimAdmin(password);
     setAuthToken(res.token);
     setCurrentUser(res.member);
     setAdminClaimed(true);
-    await loadBootstrap(res.token);
     pushToast('Admin Aktif', 'Anda sekarang masuk sebagai Admin Pusat.', 'info');
   };
 
@@ -703,30 +598,22 @@ export default function App() {
     plateNumber?: string;
     emergencyContact?: string;
   }) => {
-    const res = await apiFetch('/api/members/me', {
-      method: 'PATCH',
-      body: JSON.stringify(payload),
-    });
-    const updated = res.member as Member;
+    if (!currentUser) return;
+    const updated = await rtdbUpdateSelfProfile(currentUser.id, payload);
     setCurrentUser(updated);
     setMembers((prev) => prev.map((m) => (m.id === updated.id ? { ...m, ...updated } : m)));
     pushToast('Profil Diperbarui', 'Data & foto profil anggota berhasil disimpan.', 'info');
   };
 
   const handleAdminUpdateMember = async (memberId: string, verified: boolean, role: MemberRole) => {
-    await apiFetch(`/api/members/${memberId}/admin`, {
-      method: 'PATCH',
-      body: JSON.stringify({ verified, role }),
-    });
+    if (!currentUser) return;
+    await rtdbAdminUpdateMember(memberId, currentUser.role, verified, role);
     pushToast('Data Anggota Diperbarui', 'Status verifikasi & peran berhasil disimpan.', 'info');
   };
 
   const handleSyncIntegration = async (integrationId: string, endpointUrl?: string) => {
-    const res = await apiFetch('/api/integrations/sync-inventory', {
-      method: 'POST',
-      body: JSON.stringify({ integrationId, endpointUrl }),
-    });
-    setIntegrations((prev) => prev.map((i) => (i.id === res.integration.id ? res.integration : i)));
+    const updated = await rtdbSyncIntegration(integrationId, endpointUrl);
+    setIntegrations((prev) => prev.map((i) => (i.id === updated.id ? updated : i)));
   };
 
   const openDirectChatWithMember = (target: Member) => {
@@ -775,7 +662,7 @@ export default function App() {
         {loadingInitial ? (
           <div className="flex-1 flex flex-col items-center justify-center p-6 text-center gap-3">
             <img
-              src="/logo-kpl.png"
+              src="./logo-kpl.png"
               alt="Logo Kordinasi Pantauan Lintas"
               className="h-14 w-14 object-contain"
             />
@@ -855,7 +742,7 @@ export default function App() {
             className="inline-flex items-center gap-2.5 min-h-[44px] py-1 text-left whitespace-nowrap shrink-0 group"
           >
             <img
-              src="/logo-kpl.png"
+              src="./logo-kpl.png"
               alt="Logo Kordinasi Pantauan Lintas"
               className="h-9 w-9 sm:h-10 sm:w-10 object-contain shrink-0 transition-transform duration-200 group-hover:scale-105"
             />

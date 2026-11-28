@@ -188,7 +188,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           {/* Top header: logo only, without title or explanatory subtitle */}
           <div className="bg-[#09090B] px-6 py-5 border-b-2 border-[#EF1010] flex items-center justify-center">
             <img
-              src="/logo-kpl.png"
+              src="./logo-kpl.png"
               alt="Logo Kordinasi Pantauan Lintas"
               className="h-14 w-14 object-contain"
             />
@@ -271,7 +271,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               <div className="sticky top-0 z-10 bg-[#09090B] text-white px-5 py-4 border-b-2 border-[#EF1010] flex items-center justify-between gap-3">
                 <div className="inline-flex items-center gap-2.5">
                   <img
-                    src="/logo-kpl.png"
+                    src="./logo-kpl.png"
                     alt="Logo KPL"
                     className="h-8 w-8 object-contain shrink-0"
                   />
@@ -366,7 +366,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         <div className="sticky top-0 z-10 bg-[#09090B] text-white px-6 py-4 border-b-2 border-[#EF1010] flex items-center justify-between gap-3">
           <div className="inline-flex items-center gap-2.5 min-w-0">
             <img
-              src="/logo-kpl.png"
+              src="./logo-kpl.png"
               alt="Logo KPL"
               className="h-9 w-9 object-contain shrink-0"
             />
