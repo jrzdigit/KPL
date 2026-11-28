@@ -685,9 +685,9 @@ export default function App() {
 
   if (!currentUser) {
     return (
-      <div className="min-h-screen bg-neutral-50 text-[#09090B] dark:bg-[#09090B] dark:text-white flex flex-col">
+      <div className="min-h-[100dvh] pt-safe pb-safe bg-neutral-50 text-[#09090B] dark:bg-[#09090B] dark:text-white flex flex-col">
         {gmpQuotaExceeded && (
-          <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
+          <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 pt-safe text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
             <span>
               Google Maps Platform quota reached. If you are the app owner, visit{' '}
               <a
@@ -768,7 +768,7 @@ export default function App() {
         )}
 
         {toasts.length > 0 && (
-          <div className="fixed top-4 right-4 z-50 w-[calc(100%-2rem)] max-w-sm space-y-2 no-print">
+          <div className="fixed top-[calc(1rem+env(safe-area-inset-top,0px))] right-[max(1rem,env(safe-area-inset-right,0px))] z-50 w-[calc(100%-2rem)] max-w-sm space-y-2 no-print">
             {toasts.map((toast) => (
               <div
                 key={toast.id}
@@ -797,10 +797,10 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-neutral-50 text-[#09090B] dark:bg-[#09090B] dark:text-white flex flex-col">
+    <div className="min-h-[100dvh] bg-neutral-50 text-[#09090B] dark:bg-[#09090B] dark:text-white flex flex-col">
       {/* Mandatory Google Maps Demo Key Quota Banner */}
       {gmpQuotaExceeded && (
-        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
+        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 pt-safe text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
           <span>
             Google Maps Platform quota reached. If you are the app owner, visit{' '}
             <a
@@ -817,8 +817,12 @@ export default function App() {
       )}
 
       {/* KPL Carbon-Black Header with Left Logo, Yellow Title & Red/Yellow Trim */}
-      <header className="sticky top-0 z-40 bg-[#09090B]/98 text-white backdrop-blur-md no-print">
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-12 sm:h-14 flex items-center justify-between gap-4 sm:gap-8">
+      <header
+        className={`sticky top-0 z-40 bg-[#09090B]/98 text-white backdrop-blur-md no-print ${
+          gmpQuotaExceeded ? '' : 'pt-safe'
+        }`}
+      >
+        <div className="max-w-[1440px] mx-auto px-safe sm:px-6 h-12 sm:h-14 flex items-center justify-between gap-4 sm:gap-8">
           <button
             type="button"
             onClick={() => setActiveTab('map')}
@@ -994,8 +998,8 @@ export default function App() {
         <main
           className={`flex-1 min-w-0 ${
             activeTab === 'map'
-              ? 'p-0 md:p-4 pb-14 md:pb-4'
-              : 'p-3 sm:p-6 lg:p-8 pb-24 md:pb-8 space-y-5'
+              ? 'p-0 md:p-4 pb-[calc(4rem+env(safe-area-inset-bottom,0px))] md:pb-4'
+              : 'p-3 sm:p-6 lg:p-8 pb-[calc(6.25rem+env(safe-area-inset-bottom,0px))] md:pb-8 space-y-5'
           }`}
         >
           {/* Offline Banner when disconnected */}
@@ -1185,7 +1189,7 @@ export default function App() {
           onClick={handleToggleShareGps}
           aria-label={isSharingGps ? t.stopGps : t.shareGps}
           title={isSharingGps ? t.stopGps : t.shareGps}
-          className={`fixed right-4 bottom-[8rem] md:bottom-[5.25rem] md:right-6 z-40 h-12 w-12 rounded-full shadow-xl border-2 flex items-center justify-center hover:scale-105 active:scale-95 transition-all no-print ${
+          className={`fixed right-[max(1rem,env(safe-area-inset-right,0px))] bottom-[calc(8.5rem+env(safe-area-inset-bottom,0px))] md:bottom-[5.25rem] md:right-6 z-40 h-12 w-12 rounded-full shadow-xl border-2 flex items-center justify-center hover:scale-105 active:scale-95 transition-all no-print ${
             isSharingGps
               ? 'bg-[#FFE600] border-[#EF1010] text-[#EF1010] hover:bg-yellow-300'
               : 'bg-[#09090B] border-[#FFE600]/80 text-[#FFE600] hover:bg-neutral-900 dark:bg-white dark:border-[#EF1010] dark:text-[#EF1010] dark:hover:bg-neutral-100'
@@ -1202,14 +1206,14 @@ export default function App() {
           onClick={() => setActiveTab('chat')}
           aria-label={t.navChat}
           title={t.navChat}
-          className="fixed right-4 bottom-[4.5rem] md:bottom-6 md:right-6 z-40 h-12 w-12 rounded-full bg-[#09090B] text-[#FFE600] dark:bg-[#FFE600] dark:text-[#09090B] border-2 border-[#EF1010] shadow-xl flex items-center justify-center hover:scale-105 active:scale-95 transition-transform no-print"
+          className="fixed right-[max(1rem,env(safe-area-inset-right,0px))] bottom-[calc(4.85rem+env(safe-area-inset-bottom,0px))] md:bottom-6 md:right-6 z-40 h-12 w-12 rounded-full bg-[#09090B] text-[#FFE600] dark:bg-[#FFE600] dark:text-[#09090B] border-2 border-[#EF1010] shadow-xl flex items-center justify-center hover:scale-105 active:scale-95 transition-transform no-print"
         >
           <MessageSquare className="w-5 h-5" />
         </button>
       )}
 
       {/* Mobile Fixed Thumb-Zone Bottom Tab Bar: GPS, Pasar, [SOS Center Shield], Anggota, Pengaturan */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-14 pb-safe border-t border-neutral-200 dark:border-neutral-800 bg-white/95 dark:bg-[#09090B]/95 backdrop-blur-md grid grid-cols-5 items-center no-print">
+      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 min-h-[3.5rem] pt-1 pb-safe-nav pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)] border-t border-neutral-200 dark:border-neutral-800 bg-white/95 dark:bg-[#09090B]/95 backdrop-blur-md grid grid-cols-5 items-center no-print">
         {mobileSideItems.slice(0, 2).map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
@@ -1218,7 +1222,7 @@ export default function App() {
               key={item.id}
               type="button"
               onClick={() => setActiveTab(item.id)}
-              className={`flex flex-col items-center justify-center h-full min-h-[44px] px-0.5 ${
+              className={`flex flex-col items-center justify-center min-h-[48px] px-0.5 ${
                 active
                   ? 'text-[#EF1010] dark:text-[#FFE600]'
                   : 'text-neutral-500 dark:text-neutral-400'
@@ -1233,13 +1237,13 @@ export default function App() {
         })}
 
         {/* Center Red SOS Button (ShieldAlert icon, no text, slightly larger) */}
-        <div className="flex items-center justify-center h-full">
+        <div className="flex items-center justify-center min-h-[48px]">
           <button
             type="button"
             onClick={() => setSosModalOpen(true)}
             aria-label={t.sosButton}
             title={t.sosButton}
-            className="h-12 w-12 -mt-3 rounded-full bg-[#EF1010] text-white shadow-lg ring-4 ring-white dark:ring-[#09090B] flex items-center justify-center hover:bg-red-700 active:scale-95 transition-all"
+            className="h-12 w-12 -mt-2.5 rounded-full bg-[#EF1010] text-white shadow-lg ring-4 ring-white dark:ring-[#09090B] flex items-center justify-center hover:bg-red-700 active:scale-95 transition-all"
           >
             <ShieldAlert className="w-7 h-7" />
           </button>
@@ -1253,7 +1257,7 @@ export default function App() {
               key={item.id}
               type="button"
               onClick={() => setActiveTab(item.id)}
-              className={`flex flex-col items-center justify-center h-full min-h-[44px] px-0.5 ${
+              className={`flex flex-col items-center justify-center min-h-[48px] px-0.5 ${
                 active
                   ? 'text-[#EF1010] dark:text-[#FFE600]'
                   : 'text-neutral-500 dark:text-neutral-400'
@@ -1270,7 +1274,7 @@ export default function App() {
 
       {/* Real-Time Push Notification Toast Stack (Top-Right to avoid bottom-right FAB collision) */}
       {toasts.length > 0 && (
-        <div className="fixed top-14 right-4 z-50 w-[calc(100%-2rem)] max-w-sm space-y-2 no-print">
+        <div className="fixed top-[calc(3.75rem+env(safe-area-inset-top,0px))] right-[max(1rem,env(safe-area-inset-right,0px))] z-50 w-[calc(100%-2rem)] max-w-sm space-y-2 no-print">
           {toasts.map((toast) => (
             <div
               key={toast.id}

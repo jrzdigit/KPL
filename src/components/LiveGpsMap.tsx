@@ -26,6 +26,7 @@ import { Member, Order, SosAlert } from '../types';
 import { Dictionary } from '../i18n/translations';
 import { estimateEtaMinutes, formatDistance, haversineDistanceKm } from '../lib/geo';
 import { CompassOverlay, CompassTarget } from './CompassOverlay';
+import { InteractiveOsmMap } from './InteractiveOsmMap';
 
 interface LiveGpsMapProps {
   mapsApiKey: string;
@@ -127,26 +128,28 @@ const MemberAdvancedMarker: React.FC<MemberMarkerProps> = ({
   );
 };
 
-function MapLoadingMonitor({ children }: { children: React.ReactNode }) {
+function MapLoadingMonitor({
+  onFailed,
+  children,
+}: {
+  onFailed: () => void;
+  children: React.ReactNode;
+}) {
   const isLoaded = useApiIsLoaded();
   const status = useApiLoadingStatus();
 
+  useEffect(() => {
+    if (status === APILoadingStatus.FAILED || status === APILoadingStatus.AUTH_FAILURE) {
+      onFailed();
+    }
+  }, [status, onFailed]);
+
   if (status === APILoadingStatus.FAILED || status === APILoadingStatus.AUTH_FAILURE) {
-    return (
-      <div className="flex h-full w-full flex-col items-center justify-center bg-neutral-100 dark:bg-neutral-900 p-6 text-center">
-        <AlertTriangle className="w-8 h-8 text-amber-500 mb-2" />
-        <p className="text-sm font-semibold text-neutral-900 dark:text-white">
-          Peta Google Maps belum dapat dimuat pada sesi ini.
-        </p>
-        <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
-          Periksa koneksi internet atau konfigurasi peta untuk menampilkan lokasi anggota.
-        </p>
-      </div>
-    );
+    return null;
   }
 
   return (
-    <div className="relative h-full min-h-[420px] w-full" style={{ width: '100%', height: '100%' }}>
+    <div className="relative h-full min-h-[380px] w-full" style={{ width: '100%', height: '100%' }}>
       {!isLoaded && (
         <div className="absolute inset-0 z-10 flex items-center justify-center bg-neutral-100/90 dark:bg-neutral-900/90 pointer-events-none">
           <div className="text-xs font-semibold text-neutral-600 dark:text-neutral-300">
@@ -193,6 +196,15 @@ export const LiveGpsMap: React.FC<LiveGpsMapProps> = ({
   const [selectedMember, setSelectedMember] = useState<Member | null>(null);
   const [selectedAnchor, setSelectedAnchor] = useState<AdvancedMarkerRefInstance | null>(null);
   const [focusTarget, setFocusTarget] = useState<{ lat: number; lng: number } | null>(null);
+  const [mapsFailed, setMapsFailed] = useState(false);
+
+  useEffect(() => {
+    setMapsFailed(false);
+  }, [mapsApiKey]);
+
+  const handleMapsFailed = useCallback(() => {
+    setMapsFailed(true);
+  }, []);
 
   // Compass Mode Overlay state
   const [isPickingOnMap, setIsPickingOnMap] = useState(false);
@@ -348,7 +360,7 @@ export const LiveGpsMap: React.FC<LiveGpsMapProps> = ({
   };
 
   return (
-    <div className="h-[calc(100dvh-6.25rem)] md:h-[calc(100dvh-5rem)] min-h-[420px] w-full relative overflow-hidden md:rounded-2xl md:border md:border-neutral-200 md:dark:border-neutral-800 bg-neutral-100 dark:bg-neutral-950">
+    <div className="h-[calc(100dvh-7rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] md:h-[calc(100dvh-5rem-env(safe-area-inset-top,0px))] min-h-[380px] w-full relative overflow-hidden md:rounded-2xl md:border md:border-neutral-200 md:dark:border-neutral-800 bg-neutral-100 dark:bg-neutral-950">
       {/* Real-time SOS Responder Tracking & ETA Panel (opened via blinking header SOS icon) */}
       {sosHudOpen && activeSosAlerts.length > 0 && (
         <div className="absolute top-3 left-3 z-20 w-[calc(100%-1.5rem)] max-w-[320px] rounded-2xl border border-[#EF1010]/70 bg-[#09090B]/95 text-white shadow-xl backdrop-blur-md overflow-hidden">
@@ -481,9 +493,9 @@ export const LiveGpsMap: React.FC<LiveGpsMapProps> = ({
         onTogglePickOnMap={() => setIsPickingOnMap((prev) => !prev)}
       />
 
-      {isOnline && mapsApiKey ? (
+      {isOnline && mapsApiKey && !mapsFailed ? (
         <APIProvider apiKey={mapsApiKey} libraries={['marker']} language="id" region="ID">
-          <MapLoadingMonitor>
+          <MapLoadingMonitor onFailed={handleMapsFailed}>
             <GoogleMap
               defaultCenter={DEFAULT_CENTER}
               defaultZoom={7}
@@ -661,8 +673,55 @@ export const LiveGpsMap: React.FC<LiveGpsMapProps> = ({
             </GoogleMap>
           </MapLoadingMonitor>
         </APIProvider>
+      ) : isOnline ? (
+        <InteractiveOsmMap
+          defaultCenter={DEFAULT_CENTER}
+          darkMode={darkMode}
+          members={members}
+          responderByMemberId={responderByMemberId}
+          responderTracks={responderTracks}
+          inTransitOrders={inTransitOrders}
+          compassOpen={compassOpen}
+          syncedCompassTarget={syncedCompassTarget}
+          userLat={userLat}
+          userLng={userLng}
+          focusTarget={focusTarget}
+          isPickingOnMap={isPickingOnMap}
+          onPickCoordinate={(lat, lng) => {
+            setCompassTarget({
+              id: `custom-${lat.toFixed(4)}-${lng.toFixed(4)}`,
+              label: 'Titik Peta Pilihan',
+              sublabel: `${lat.toFixed(4)}, ${lng.toFixed(4)}`,
+              lat,
+              lng,
+              kind: 'custom',
+            });
+            setIsPickingOnMap(false);
+          }}
+          selectedMember={selectedMember}
+          onSelectMember={(member) => {
+            setSelectedMember(member);
+            setSelectedAnchor(null);
+          }}
+          selectedMemberSos={selectedMemberSos}
+          onOpenCompassForMember={(member) => {
+            setCompassTarget({
+              id: `member-${member.id}`,
+              label: member.callsign,
+              sublabel: member.name,
+              lat: member.lat,
+              lng: member.lng,
+              kind: 'member',
+            });
+            onOpenCompass();
+          }}
+          onFocusMemberChat={onFocusMemberChat}
+          onRespondSos={onRespondSos}
+          onResolveSos={onResolveSos}
+          t={t}
+        />
       ) : (
-        /* Offline or Pre-Key GPS Radar Grid */
+        /* Offline GPS Radar Grid */
         <div className="relative h-full w-full overflow-hidden bg-neutral-950 p-5 flex flex-col justify-between">
           <div
             className="absolute inset-0 opacity-20"

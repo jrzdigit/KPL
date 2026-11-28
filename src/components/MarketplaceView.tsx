@@ -1013,7 +1013,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
       {/* SLIDE-OVER CART & 3RD-PARTY PAYMENT CHECKOUT DRAWER */}
       {cartOpen && (
         <div className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-sm">
-          <div className="w-full max-w-md bg-white dark:bg-neutral-900 h-full flex flex-col justify-between border-l border-neutral-200 dark:border-neutral-800 shadow-2xl">
+          <div className="w-full max-w-md bg-white dark:bg-neutral-900 h-full pt-safe pb-safe flex flex-col justify-between border-l border-neutral-200 dark:border-neutral-800 shadow-2xl">
             <div className="px-6 py-4 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <CreditCard className="w-5 h-5 text-red-600" />
@@ -1149,7 +1149,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
         }}
         aria-label={t.sellProduct}
         title={t.sellProduct}
-        className={`fixed right-4 bottom-[8rem] md:bottom-[5.25rem] md:right-6 z-40 h-12 w-12 rounded-full shadow-xl border-2 flex items-center justify-center hover:scale-105 active:scale-95 transition-all no-print ${
+        className={`fixed right-[max(1rem,env(safe-area-inset-right,0px))] bottom-[calc(8.5rem+env(safe-area-inset-bottom,0px))] md:bottom-[5.25rem] md:right-6 z-40 h-12 w-12 rounded-full shadow-xl border-2 flex items-center justify-center hover:scale-105 active:scale-95 transition-all no-print ${
           subTab === 'sell'
             ? 'bg-[#FFE600] border-[#EF1010] text-[#09090B]'
             : 'bg-[#EF1010] border-[#FFE600] text-white hover:bg-red-700'

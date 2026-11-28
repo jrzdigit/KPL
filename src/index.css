@@ -29,8 +29,32 @@
   font-variant-numeric: tabular-nums;
 }
 
+html,
+body {
+  min-height: 100dvh;
+  overscroll-behavior-y: none;
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.pb-safe-nav {
+  padding-bottom: calc(0.375rem + env(safe-area-inset-bottom, 0px));
+}
+
+.px-safe {
+  padding-left: max(1rem, env(safe-area-inset-left, 0px));
+  padding-right: max(1rem, env(safe-area-inset-right, 0px));
+}
+
+.kpl-leaflet-pin {
+  background: transparent !important;
+  border: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
