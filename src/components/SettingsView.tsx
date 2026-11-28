@@ -53,6 +53,7 @@ interface SettingsViewProps {
   onLogout: () => void;
   onOpenAnalytics: () => void;
   onOpenAdmin: () => void;
+  pendingProductCount?: number;
   t: Dictionary;
 }
 
@@ -104,6 +105,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onLogout,
   onOpenAnalytics,
   onOpenAdmin,
+  pendingProductCount = 0,
   t,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -561,11 +563,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div className="flex items-center gap-3">
             <ShieldCheck className="w-4 h-4 text-red-600 shrink-0" />
             <div>
-              <div className="text-sm font-semibold text-neutral-950 dark:text-white">
-                {t.navAdmin}
+              <div className="text-sm font-semibold text-neutral-950 dark:text-white flex items-center gap-2">
+                <span>{t.navAdmin}</span>
+                {pendingProductCount > 0 && (
+                  <span className="font-mono-tabular text-[11px] font-bold rounded-md bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300 px-2 py-0.5">
+                    {pendingProductCount} ACC Produk
+                  </span>
+                )}
               </div>
               <div className="text-xs text-neutral-500">
-                Verifikasi anggota, pengiriman & API eksternal
+                ACC produk pasar, verifikasi anggota, pengiriman &amp; API eksternal
               </div>
             </div>
           </div>

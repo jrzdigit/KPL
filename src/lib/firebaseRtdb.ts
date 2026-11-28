@@ -10,6 +10,7 @@ import {
   OrderStage,
   PaymentMethod,
   Product,
+  ProductApprovalStatus,
   ProductCategory,
   SosAlert,
   SosCategory,
@@ -335,10 +336,10 @@ export async function ensureInitialRtdbState(): Promise<{ adminClaimed: boolean 
           },
           'int-payment': {
             id: 'int-payment',
-            name: 'Gateway Pembayaran Instan (QRIS / VA)',
+            name: 'Pembayaran DANA & QRIS (081379876424 a.n. Jaka Oktorian)',
             type: 'payment_gateway',
-            provider: 'Midtrans / Xendit Snap API',
-            endpointUrl: 'https://api.payment-gateway.example/v1/charges',
+            provider: 'DANA Official · 081379876424 a.n. Jaka Oktorian',
+            endpointUrl: 'https://link.dana.id/',
             enabled: true,
             lastSyncAt: '',
             lastStatus: 'pending',
@@ -432,7 +433,11 @@ export function subscribeKplData(
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
     const products = toList<Product>(raw.products)
-      .map((p) => ({ ...p, externalChannels: toList<string>(p.externalChannels) }))
+      .map((p) => ({
+        ...p,
+        approvalStatus: p.approvalStatus || 'approved',
+        externalChannels: toList<string>(p.externalChannels),
+      }))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
     const orders = toList<Order>(raw.orders)
@@ -489,6 +494,36 @@ export function subscribeKplData(
         },
         current
       );
+      },
+      (err) => {
+        onError?.(err);
+      }
+    );
+  } catch (err) {
+    onError?.(err instanceof Error ? err : new Error(String(err)));
+    return () => {};
+  }
+}
+
+export function subscribePublicProducts(
+  onData: (products: Product[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  try {
+    const db = getFirebaseDb();
+    const productsRef = ref(db, 'kpl/products');
+    return onValue(
+      productsRef,
+      (snap) => {
+        const products = toList<Product>(snap.val())
+          .map((p) => ({
+            ...p,
+            approvalStatus: p.approvalStatus || 'approved',
+            externalChannels: toList<string>(p.externalChannels),
+          }))
+          .filter((p) => p.approvalStatus === 'approved')
+          .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+        onData(products);
       },
       (err) => {
         onError?.(err);
@@ -910,6 +945,8 @@ export async function rtdbCreateProduct(
     throw new Error('Judul produk dan harga valid wajib diisi.');
   }
   const db = getFirebaseDb();
+  const nowIso = new Date().toISOString();
+  const autoApproved = seller.role === 'admin';
   const prod: Product = {
     id: `prod-${Date.now().toString(36)}`,
     sku: `KPL-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
@@ -926,10 +963,57 @@ export async function rtdbCreateProduct(
     sellerKorwil: seller.korwil,
     externalMarketplaceSynced: Boolean(payload.syncExternal),
     externalChannels: payload.syncExternal ? ['Tokopedia KPL', 'Shopee Official'] : [],
-    updatedAt: new Date().toISOString(),
+    approvalStatus: autoApproved ? 'approved' : 'pending',
+    ...(autoApproved ? { reviewedBy: seller.name, reviewedAt: nowIso } : {}),
+    updatedAt: nowIso,
   };
   await set(ref(db, `kpl/products/${prod.id}`), prod);
   return prod;
+}
+
+export async function rtdbAdminReviewProduct(
+  productId: string,
+  actor: Member,
+  status: ProductApprovalStatus,
+  rejectionNote?: string
+): Promise<void> {
+  if (actor.role !== 'admin') {
+    throw new Error('Hanya Admin Pusat yang berhak menyetujui (ACC) atau menolak produk.');
+  }
+  const db = getFirebaseDb();
+  const prodRef = ref(db, `kpl/products/${productId}`);
+  const snap = await get(prodRef);
+  if (!snap.exists()) {
+    throw new Error('Produk tidak ditemukan.');
+  }
+  const prod = snap.val() as Product;
+  const nowIso = new Date().toISOString();
+  const cleanNote =
+    status === 'rejected'
+      ? (rejectionNote?.trim().slice(0, 200) || 'Produk belum memenuhi ketentuan pasar komunitas KPL.')
+      : '';
+
+  const logId = `log-${Date.now().toString(36)}`;
+  const statusLabel =
+    status === 'approved' ? 'disetujui (ACC)' : status === 'rejected' ? 'ditolak' : 'dikembalikan ke antrean';
+
+  await update(ref(db, 'kpl'), {
+    [`products/${productId}/approvalStatus`]: status,
+    [`products/${productId}/reviewedBy`]: actor.name,
+    [`products/${productId}/reviewedAt`]: nowIso,
+    [`products/${productId}/rejectionNote`]: cleanNote,
+    [`products/${productId}/updatedAt`]: nowIso,
+    [`dailyLogs/${logId}`]: {
+      id: logId,
+      authorId: actor.id,
+      authorName: actor.name,
+      korwil: actor.korwil,
+      category: 'stok_pasar',
+      summary: `Produk "${prod.title}" (${prod.sku}) dari ${prod.sellerName} ${statusLabel} oleh Admin.`,
+      metricsNote: cleanNote || `ACC Produk · ${prod.sku}`,
+      createdAt: nowIso,
+    } satisfies DailyActivityLog,
+  });
 }
 
 export async function rtdbUpdateProductStock(
@@ -975,6 +1059,9 @@ export async function rtdbCheckoutOrder(
   for (const item of payload.items) {
     const prod = productsMap[item.productId];
     const qty = Math.max(1, Math.round(item.qty || 1));
+    if (prod && prod.approvalStatus && prod.approvalStatus !== 'approved') {
+      throw new Error(`Produk "${prod.title}" belum disetujui (ACC) Admin.`);
+    }
     if (!prod || prod.stock < qty) {
       throw new Error(`Stok tidak mencukupi untuk produk ${prod?.title || item.productId}.`);
     }
@@ -990,7 +1077,7 @@ export async function rtdbCheckoutOrder(
   }
 
   if (payload.paymentMethod === 'saldo_kpl' && (currentBuyer.walletBalance || 0) < totalAmount) {
-    throw new Error('Saldo KPL tidak mencukupi. Silakan isi saldo atau pilih QRIS/VA.');
+    throw new Error('Saldo KPL tidak mencukupi. Silakan isi saldo atau pilih DANA / QRIS.');
   }
 
   const nowIso = new Date().toISOString();
@@ -1000,6 +1087,22 @@ export async function rtdbCheckoutOrder(
   )}`;
   const paymentStatus = payload.paymentMethod === 'cod_posko' ? 'cod' : 'paid';
   const stage: OrderStage = payload.paymentMethod === 'cod_posko' ? 'packing' : 'paid';
+  const isDanaOrQris = payload.paymentMethod === 'dana' || payload.paymentMethod === 'qris';
+  const refPrefix =
+    payload.paymentMethod === 'qris'
+      ? 'QRIS-DANA-081379876424'
+      : payload.paymentMethod === 'dana'
+      ? 'DANA-081379876424'
+      : payload.paymentMethod.toUpperCase();
+
+  const paymentCheckpointLabel =
+    payload.paymentMethod === 'cod_posko'
+      ? 'COD Posko Diproses'
+      : payload.paymentMethod === 'qris'
+      ? 'Pembayaran QRIS → DANA (081379876424 a.n. Jaka Oktorian) Terverifikasi'
+      : payload.paymentMethod === 'dana'
+      ? 'Pembayaran DANA (081379876424 a.n. Jaka Oktorian) Terverifikasi'
+      : `Pembayaran ${payload.paymentMethod.toUpperCase()} Terverifikasi`;
 
   const order: Order = {
     id: orderId,
@@ -1012,7 +1115,7 @@ export async function rtdbCheckoutOrder(
     totalAmount,
     paymentMethod: payload.paymentMethod,
     paymentStatus,
-    paymentReference: `${payload.paymentMethod.toUpperCase()}-${Date.now().toString(36).toUpperCase()}`,
+    paymentReference: `${refPrefix}-${Date.now().toString(36).toUpperCase()}`,
     stage,
     shippingAddress:
       payload.shippingAddress.trim() || `Posko Korwil ${currentBuyer.korwil}`,
@@ -1023,11 +1126,8 @@ export async function rtdbCheckoutOrder(
       { stage: 'pending_payment', label: 'Pesanan Dibuat', location: 'Aplikasi KPL', timestamp: nowIso },
       {
         stage,
-        label:
-          paymentStatus === 'paid'
-            ? `Pembayaran ${payload.paymentMethod.toUpperCase()} Terverifikasi`
-            : 'COD Posko Diproses',
-        location: 'Gateway Pembayaran',
+        label: paymentCheckpointLabel,
+        location: isDanaOrQris ? 'DANA 081379876424 (Jaka Oktorian)' : 'Gateway Pembayaran KPL',
         timestamp: nowIso,
       },
     ],
@@ -1288,7 +1388,9 @@ export async function rtdbSyncIntegration(
     }
     target.endpointUrl = endpointUrl.trim();
   }
-  const syncedCount = toList<Product>(prodsSnap.val()).filter((p) => p.externalMarketplaceSynced).length;
+  const syncedCount = toList<Product>(prodsSnap.val()).filter(
+    (p) => p.externalMarketplaceSynced && (p.approvalStatus ?? 'approved') === 'approved'
+  ).length;
   target.lastSyncAt = new Date().toISOString();
   target.lastStatus = 'success';
   target.syncedRecords = (target.syncedRecords || 0) + syncedCount;

@@ -27,6 +27,7 @@ import {
   OrderStage,
   PaymentMethod,
   Product,
+  ProductApprovalStatus,
   ProductCategory,
   PushToast,
   SosAlert,
@@ -58,6 +59,7 @@ import {
   formatFirebaseError,
   getFirebaseDiagnostics,
   rtdbAddDailyLog,
+  rtdbAdminReviewProduct,
   rtdbAdminUpdateMember,
   rtdbCheckoutOrder,
   rtdbClaimAdmin,
@@ -76,15 +78,30 @@ import {
   rtdbUpdateProductStock,
   rtdbUpdateSelfProfile,
   subscribeKplData,
+  subscribePublicProducts,
   subscribeRtdbConnection,
 } from './lib/firebaseRtdb';
 
 type NavTab = 'map' | 'market' | 'chat' | 'members' | 'analytics' | 'admin' | 'settings';
 
+function getInitialSharedProductId(): string | null {
+  if (typeof window === 'undefined') return null;
+  const val = new URLSearchParams(window.location.search).get('produk');
+  return val ? val.trim() : null;
+}
+
 export default function App() {
   const isOnline = useOnlineStatus();
 
-  const [activeTab, setActiveTab] = useState<NavTab>('map');
+  const [sharedProductId, setSharedProductId] = useState<string | null>(() =>
+    getInitialSharedProductId()
+  );
+  const [publicMarketMode, setPublicMarketMode] = useState<boolean>(() =>
+    Boolean(getInitialSharedProductId())
+  );
+  const [activeTab, setActiveTab] = useState<NavTab>(() =>
+    getInitialSharedProductId() ? 'market' : 'map'
+  );
   const [darkMode, setDarkMode] = useState<boolean>(false);
   const [lang, setLang] = useState<LanguageCode>('id');
   const t = TRANSLATIONS[lang];
@@ -100,6 +117,9 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<Member | null>(null);
   const [adminClaimed, setAdminClaimed] = useState<boolean>(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [marketCart, setMarketCart] = useState<{ productId: string; qty: number }[]>([]);
+  const [marketCartOpen, setMarketCartOpen] = useState(false);
 
   // Core Domain State
   const [members, setMembers] = useState<Member[]>([]);
@@ -344,6 +364,21 @@ export default function App() {
     return () => unsubData();
   }, [currentUserId, currentUserRole, authToken, pushToast, initAttempt]);
 
+  // Public approved product subscription for non-member visitors opening shared product links
+  useEffect(() => {
+    if (currentUserId || !publicMarketMode) return;
+    const unsubPublic = subscribePublicProducts(
+      (publicProducts) => {
+        setRtdbError(null);
+        setProducts(publicProducts);
+      },
+      (err) => {
+        setRtdbError(formatFirebaseError(err));
+      }
+    );
+    return () => unsubPublic();
+  }, [currentUserId, publicMarketMode, initAttempt]);
+
   // Fallback to cached snapshot only if starting offline
   useEffect(() => {
     if (!isOnline && currentUser) {
@@ -529,7 +564,15 @@ export default function App() {
   }) => {
     if (!currentUser) return;
     await rtdbCreateProduct(currentUser, payload);
-    pushToast('Produk Terbit', `${payload.title} tersedia di Pasar Komunitas.`, 'info');
+    if (currentUser.role === 'admin') {
+      pushToast('Produk Terbit', `${payload.title} tersedia di Pasar Komunitas.`, 'info');
+    } else {
+      pushToast(
+        'Menunggu ACC Admin',
+        `${payload.title} diajukan dan menunggu persetujuan Admin sebelum tampil di Pasar.`,
+        'info'
+      );
+    }
   };
 
   const handleUpdateStock = async (productId: string, stock: number) => {
@@ -542,9 +585,42 @@ export default function App() {
     paymentMethod: PaymentMethod;
     shippingAddress: string;
   }) => {
-    if (!currentUser) return;
+    if (!currentUser || !authToken) {
+      setAuthNotice(
+        'Pembeli wajib masuk atau daftar akun terlebih dahulu sebelum melakukan checkout.'
+      );
+      setAuthModalOpen(true);
+      pushToast(
+        'Login Diperlukan',
+        'Masuk atau daftar akun terlebih dahulu sebelum melanjutkan checkout.',
+        'info'
+      );
+      throw new Error('Pembeli harus login terlebih dahulu sebelum checkout.');
+    }
     await rtdbCheckoutOrder(currentUser, payload);
   };
+
+  const handleClearSharedProduct = useCallback(() => {
+    setSharedProductId(null);
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('produk')) {
+        url.searchParams.delete('produk');
+        window.history.replaceState({}, '', url.toString());
+      }
+    }
+  }, []);
+
+  const handleRequireLoginForMarket = useCallback(
+    (reason?: string) => {
+      setAuthNotice(
+        reason ||
+          'Silakan masuk atau daftar akun terlebih dahulu sebelum melanjutkan checkout.'
+      );
+      setAuthModalOpen(true);
+    },
+    []
+  );
 
   const handleUpdateOrderStatus = async (orderId: string, stage: OrderStage, location: string) => {
     if (!currentUser) return;
@@ -577,6 +653,10 @@ export default function App() {
     const res = await rtdbLogin(identifier, password);
     setAuthToken(res.token);
     setCurrentUser(res.member);
+    setAuthNotice(null);
+    if (sharedProductId || marketCart.length > 0) {
+      setActiveTab('market');
+    }
     pushToast('Berhasil Masuk', `Selamat datang, ${res.member.name} (${res.member.callsign})`, 'info');
   };
 
@@ -593,6 +673,10 @@ export default function App() {
     const res = await rtdbRegister(payload);
     setAuthToken(res.token);
     setCurrentUser(res.member);
+    setAuthNotice(null);
+    if (sharedProductId || marketCart.length > 0) {
+      setActiveTab('market');
+    }
     pushToast('Pendaftaran Berhasil', `Callsign ${res.member.callsign} aktif.`, 'info');
   };
 
@@ -613,6 +697,10 @@ export default function App() {
     setDailyLogs([]);
     setIntegrations([]);
     setSalesSeries([]);
+    setMarketCart([]);
+    setMarketCartOpen(false);
+    setPublicMarketMode(false);
+    setAuthNotice(null);
     setSosModalOpen(false);
     setSosHudOpen(false);
     setCompassOpen(false);
@@ -652,6 +740,22 @@ export default function App() {
     pushToast('Data Anggota Diperbarui', 'Status verifikasi & peran berhasil disimpan.', 'info');
   };
 
+  const handleAdminReviewProduct = async (
+    productId: string,
+    status: ProductApprovalStatus,
+    rejectionNote?: string
+  ) => {
+    if (!currentUser) return;
+    await rtdbAdminReviewProduct(productId, currentUser, status, rejectionNote);
+    pushToast(
+      status === 'approved' ? 'Produk Disetujui (ACC)' : 'Produk Ditolak',
+      status === 'approved'
+        ? 'Barang telah di-ACC dan kini tampil di Pasar Komunitas.'
+        : 'Barang ditandai ditolak dan tidak ditampilkan di katalog belanja.',
+      'order'
+    );
+  };
+
   const handleSyncIntegration = async (integrationId: string, endpointUrl?: string) => {
     const updated = await rtdbSyncIntegration(integrationId, endpointUrl);
     setIntegrations((prev) => prev.map((i) => (i.id === updated.id ? updated : i)));
@@ -666,6 +770,11 @@ export default function App() {
   const activeSosCount = useMemo(
     () => sosAlerts.filter((s) => s.status !== 'resolved').length,
     [sosAlerts]
+  );
+
+  const pendingProductCount = useMemo(
+    () => products.filter((p) => (p.approvalStatus ?? 'approved') === 'pending').length,
+    [products]
   );
 
   const navItems: { id: NavTab; label: string; shortLabel: string; icon: React.ComponentType<{ className?: string }> }[] = [
@@ -754,12 +863,93 @@ export default function App() {
             </div>
             <p className="text-xs text-neutral-500">Menghubungkan jaringan Firebase Realtime Database...</p>
           </div>
+        ) : publicMarketMode ? (
+          <>
+            <header
+              className={`sticky top-0 z-40 bg-[#09090B]/98 text-white backdrop-blur-md no-print ${
+                gmpQuotaExceeded ? '' : 'pt-safe'
+              }`}
+            >
+              <div className="max-w-[1440px] mx-auto px-safe sm:px-6 h-12 sm:h-14 flex items-center justify-between gap-4">
+                <div className="inline-flex items-center gap-2.5 min-w-0">
+                  <img
+                    src="./logo-kpl.png"
+                    alt="Logo Kordinasi Pantauan Lintas"
+                    className="h-9 w-9 sm:h-10 sm:w-10 object-contain shrink-0"
+                  />
+                  <span className="font-display text-sm sm:text-lg font-extrabold tracking-tight text-[#FFE600] truncate">
+                    Pasar Komunitas KPL
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPublicMarketMode(false);
+                      setAuthNotice(null);
+                    }}
+                    className="rounded-xl border border-neutral-700 px-3 py-1.5 text-xs font-semibold text-neutral-200 hover:bg-neutral-800 whitespace-nowrap"
+                  >
+                    Halaman Login
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleRequireLoginForMarket()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#EF1010] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-red-700 whitespace-nowrap"
+                  >
+                    <LogIn className="w-3.5 h-3.5" />
+                    <span>Masuk / Daftar</span>
+                  </button>
+                </div>
+              </div>
+              <div className="h-[2px] w-full kpl-accent-line" />
+            </header>
+
+            <main className="flex-1 max-w-[1440px] w-full mx-auto p-3 sm:p-6 lg:p-8 pb-[calc(3rem+env(safe-area-inset-bottom,0px))]">
+              <MarketplaceView
+                products={products}
+                orders={[]}
+                transactions={[]}
+                currentUser={null}
+                sharedProductId={sharedProductId}
+                onClearSharedProduct={handleClearSharedProduct}
+                cart={marketCart}
+                onChangeCart={setMarketCart}
+                cartOpen={marketCartOpen}
+                onSetCartOpen={setMarketCartOpen}
+                onRequireLogin={handleRequireLoginForMarket}
+                onShareNotice={(title, body) => pushToast(title, body, 'info')}
+                onCreateProduct={handleCreateProduct}
+                onUpdateStock={handleUpdateStock}
+                onCheckout={handleCheckout}
+                onUpdateOrderStatus={handleUpdateOrderStatus}
+                onTopupWallet={handleTopupWallet}
+                t={t}
+              />
+            </main>
+
+            <AuthModal
+              open={authModalOpen}
+              defaultMode="login"
+              adminClaimed={adminClaimed}
+              notice={authNotice}
+              onClose={() => {
+                setAuthModalOpen(false);
+                setAuthNotice(null);
+              }}
+              onLogin={handleLogin}
+              onRegister={handleRegister}
+              onClaimAdmin={handleClaimAdmin}
+            />
+          </>
         ) : (
           <AuthModal
             open
             asPage
             defaultMode="login"
             adminClaimed={adminClaimed}
+            onBrowseMarket={() => setPublicMarketMode(true)}
             onClose={() => {}}
             onLogin={handleLogin}
             onRegister={handleRegister}
@@ -928,6 +1118,11 @@ export default function App() {
                         {activeSosCount}
                       </span>
                     )}
+                    {item.id === 'admin' && pendingProductCount > 0 && (
+                      <span className="font-mono-tabular text-xs font-bold text-amber-500">
+                        {pendingProductCount}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -1093,6 +1288,14 @@ export default function App() {
                   orders={orders}
                   transactions={transactions}
                   currentUser={currentUser}
+                  sharedProductId={sharedProductId}
+                  onClearSharedProduct={handleClearSharedProduct}
+                  cart={marketCart}
+                  onChangeCart={setMarketCart}
+                  cartOpen={marketCartOpen}
+                  onSetCartOpen={setMarketCartOpen}
+                  onRequireLogin={handleRequireLoginForMarket}
+                  onShareNotice={(title, body) => pushToast(title, body, 'info')}
                   onCreateProduct={handleCreateProduct}
                   onUpdateStock={handleUpdateStock}
                   onCheckout={handleCheckout}
@@ -1141,6 +1344,7 @@ export default function App() {
                   currentUser={currentUser}
                   adminClaimed={adminClaimed}
                   members={members}
+                  products={products}
                   orders={orders}
                   sosAlerts={sosAlerts}
                   integrations={integrations}
@@ -1148,6 +1352,7 @@ export default function App() {
                   onClaimAdmin={handleClaimAdmin}
                   onOpenAuthModal={() => setAuthModalOpen(true)}
                   onAdminUpdateMember={handleAdminUpdateMember}
+                  onAdminReviewProduct={handleAdminReviewProduct}
                   onUpdateOrderStatus={handleUpdateOrderStatus}
                   onResolveSos={handleResolveSos}
                   onSyncIntegration={handleSyncIntegration}
@@ -1174,6 +1379,7 @@ export default function App() {
                   onLogout={handleLogout}
                   onOpenAnalytics={() => setActiveTab('analytics')}
                   onOpenAdmin={() => setActiveTab('admin')}
+                  pendingProductCount={pendingProductCount}
                   t={t}
                 />
               )}
@@ -1319,7 +1525,11 @@ export default function App() {
         open={authModalOpen}
         defaultMode="login"
         adminClaimed={adminClaimed}
-        onClose={() => setAuthModalOpen(false)}
+        notice={authNotice}
+        onClose={() => {
+          setAuthModalOpen(false);
+          setAuthNotice(null);
+        }}
         onLogin={handleLogin}
         onRegister={handleRegister}
         onClaimAdmin={handleClaimAdmin}

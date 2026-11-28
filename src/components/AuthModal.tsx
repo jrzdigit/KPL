@@ -1,11 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { LogIn, ShieldCheck, UserPlus, X } from 'lucide-react';
+import { LogIn, ShieldCheck, ShoppingBag, UserPlus, X } from 'lucide-react';
 
 interface AuthModalProps {
   open: boolean;
   asPage?: boolean;
   defaultMode?: 'login' | 'register';
   adminClaimed: boolean;
+  notice?: string | null;
+  onBrowseMarket?: () => void;
   onClose: () => void;
   onLogin: (email: string, password: string) => Promise<void>;
   onRegister: (payload: {
@@ -28,6 +30,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   asPage = false,
   defaultMode = 'login',
   adminClaimed,
+  notice,
+  onBrowseMarket,
   onClose,
   onLogin,
   onRegister,
@@ -311,6 +315,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   Daftar Anggota Baru
                 </button>
               </p>
+              {onBrowseMarket && (
+                <div>
+                  <button
+                    type="button"
+                    onClick={onBrowseMarket}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-700 dark:text-neutral-300 hover:text-red-600 dark:hover:text-[#FFE600]"
+                  >
+                    <ShoppingBag className="w-3.5 h-3.5" />
+                    <span>Lihat Katalog Pasar Komunitas</span>
+                  </button>
+                </div>
+              )}
               {!adminClaimed && (
                 <div>
                   <button
@@ -506,6 +522,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </button>
             )}
           </div>
+
+          {notice && (
+            <div className="rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 p-3 text-xs font-medium text-amber-900 dark:text-amber-200">
+              {notice}
+            </div>
+          )}
 
           {error && (
             <div className="rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 p-3 text-xs font-medium text-red-700 dark:text-red-300">

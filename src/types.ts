@@ -75,6 +75,8 @@ export type ProductCategory =
   | 'otomotif'
   | 'logistik';
 
+export type ProductApprovalStatus = 'pending' | 'approved' | 'rejected';
+
 export interface Product {
   id: string;
   sku: string;
@@ -90,10 +92,14 @@ export interface Product {
   imageUrl?: string;
   externalMarketplaceSynced: boolean;
   externalChannels: string[];
+  approvalStatus?: ProductApprovalStatus;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  rejectionNote?: string;
   updatedAt: string;
 }
 
-export type PaymentMethod = 'saldo_kpl' | 'qris' | 'va_bca' | 'va_mandiri' | 'cod_posko';
+export type PaymentMethod = 'dana' | 'qris' | 'saldo_kpl' | 'cod_posko' | 'va_bca' | 'va_mandiri';
 
 export type OrderStage =
   | 'pending_payment'

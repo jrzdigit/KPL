@@ -1,18 +1,26 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
+  Clock,
+  Copy,
   CreditCard,
   Download,
+  LogIn,
   Package,
   Plus,
+  QrCode,
   Search,
+  Share2,
   ShoppingBag,
   ShoppingCart,
   SlidersHorizontal,
+  Smartphone,
   Store,
   Truck,
   Wallet,
   X,
+  XCircle,
 } from 'lucide-react';
 import {
   Member,
@@ -25,11 +33,24 @@ import {
 } from '../types';
 import { Dictionary, formatCurrencyIDR } from '../i18n/translations';
 
+interface CartItem {
+  productId: string;
+  qty: number;
+}
+
 interface MarketplaceViewProps {
   products: Product[];
   orders: Order[];
   transactions: WalletTransaction[];
   currentUser: Member | null;
+  sharedProductId?: string | null;
+  onClearSharedProduct?: () => void;
+  cart?: CartItem[];
+  onChangeCart?: React.Dispatch<React.SetStateAction<CartItem[]>>;
+  cartOpen?: boolean;
+  onSetCartOpen?: React.Dispatch<React.SetStateAction<boolean>>;
+  onRequireLogin?: (reason?: string) => void;
+  onShareNotice?: (title: string, body: string) => void;
   onCreateProduct: (payload: {
     title: string;
     description: string;
@@ -40,7 +61,7 @@ interface MarketplaceViewProps {
   }) => Promise<void>;
   onUpdateStock: (productId: string, stock: number) => Promise<void>;
   onCheckout: (payload: {
-    items: { productId: string; qty: number }[];
+    items: CartItem[];
     paymentMethod: PaymentMethod;
     shippingAddress: string;
   }) => Promise<void>;
@@ -58,12 +79,54 @@ const CATEGORY_OPTIONS: { id: 'all' | ProductCategory; label: string }[] = [
   { id: 'logistik', label: 'Logistik Perjalanan' },
 ];
 
+const DANA_PAYMENT_NUMBER = '081379876424';
+const DANA_ACCOUNT_NAME = 'Jaka Oktorian';
+
 const PAYMENT_OPTIONS: { id: PaymentMethod; label: string; desc: string }[] = [
-  { id: 'saldo_kpl', label: 'Saldo Komunitas KPL', desc: 'Potong saldo instan tanpa biaya admin' },
-  { id: 'qris', label: 'QRIS Instan (Pihak Ketiga)', desc: 'Dukungan GoPay, OVO, DANA, & Mobile Banking' },
-  { id: 'va_bca', label: 'Virtual Account BCA', desc: 'Verifikasi pembayaran otomatis 24 jam' },
-  { id: 'va_mandiri', label: 'Virtual Account Mandiri', desc: 'Verifikasi otomatis via Gateway Snap' },
-  { id: 'cod_posko', label: 'Bayar di Posko (COD)', desc: 'Serah terima & bayar langsung di posko korwil' },
+  {
+    id: 'dana',
+    label: `DANA (${DANA_PAYMENT_NUMBER} · a.n. ${DANA_ACCOUNT_NAME})`,
+    desc: 'Transfer langsung ke kartu/akun DANA resmi marketplace KPL',
+  },
+  {
+    id: 'qris',
+    label: `QRIS (Dialihkan ke DANA ${DANA_PAYMENT_NUMBER})`,
+    desc: `Scan/bayar QRIS otomatis diarahkan ke DANA a.n. ${DANA_ACCOUNT_NAME}`,
+  },
+  {
+    id: 'saldo_kpl',
+    label: 'Saldo Komunitas KPL',
+    desc: 'Potong saldo instan tanpa biaya admin',
+  },
+  {
+    id: 'cod_posko',
+    label: 'Bayar di Posko (COD)',
+    desc: 'Serah terima & bayar langsung di posko korwil',
+  },
+];
+
+// Deterministic QR-style pattern matrix for DANA QRIS destination preview
+const QR_MATRIX: number[][] = [
+  [1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1],
+  [1, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1],
+  [1, 0, 1, 1, 1, 0, 1, 0, 1, 1, 1, 0, 0, 1, 0, 1, 1, 1, 0, 1],
+  [1, 0, 1, 1, 1, 0, 1, 0, 1, 0, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1],
+  [1, 0, 1, 1, 1, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 1, 1, 1, 0, 1],
+  [1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 1, 1, 0, 1, 0, 0, 0, 0, 0, 1],
+  [1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1],
+  [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+  [1, 0, 1, 1, 0, 1, 1, 1, 0, 1, 1, 0, 1, 0, 1, 1, 0, 1, 1, 0],
+  [0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 1, 0, 0, 1, 0, 1, 1],
+  [1, 1, 0, 0, 1, 1, 1, 0, 1, 1, 0, 1, 0, 1, 1, 0, 1, 1, 0, 0],
+  [0, 1, 1, 0, 0, 1, 0, 1, 0, 1, 1, 0, 1, 0, 1, 1, 0, 0, 1, 1],
+  [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 0, 1, 0, 1, 1, 0, 1, 0],
+  [1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 0, 1, 1, 0, 1, 0, 1, 1, 0, 1],
+  [1, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 1, 1, 1, 0, 0, 1, 0],
+  [1, 0, 1, 1, 1, 0, 1, 0, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 1, 1],
+  [1, 0, 1, 1, 1, 0, 1, 0, 0, 1, 1, 0, 1, 1, 0, 1, 0, 1, 0, 0],
+  [1, 0, 1, 1, 1, 0, 1, 0, 1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 1, 0],
+  [1, 0, 0, 0, 0, 0, 1, 0, 0, 1, 1, 0, 1, 1, 0, 1, 0, 0, 1, 1],
+  [1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1],
 ];
 
 const ORDER_STAGES: { id: OrderStage; label: string }[] = [
@@ -79,6 +142,14 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
   orders,
   transactions,
   currentUser,
+  sharedProductId,
+  onClearSharedProduct,
+  cart: controlledCart,
+  onChangeCart,
+  cartOpen: controlledCartOpen,
+  onSetCartOpen,
+  onRequireLogin,
+  onShareNotice,
   onCreateProduct,
   onUpdateStock,
   onCheckout,
@@ -94,7 +165,15 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
   const [sortBy, setSortBy] = useState<'popular' | 'cheapest' | 'newest'>('popular');
   const [maxPrice, setMaxPrice] = useState<number>(2000000);
   const [filterOpen, setFilterOpen] = useState(false);
+  const [copiedProductId, setCopiedProductId] = useState<string | null>(null);
+  const [copiedDana, setCopiedDana] = useState(false);
   const filterRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!currentUser && subTab !== 'shop') {
+      setSubTab('shop');
+    }
+  }, [currentUser, subTab]);
 
   useEffect(() => {
     if (!filterOpen) return;
@@ -121,9 +200,14 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
     (category !== 'all' ? 1 : 0) +
     (maxPrice < 2000000 ? 1 : 0);
 
-  const [cart, setCart] = useState<{ productId: string; qty: number }[]>([]);
-  const [cartOpen, setCartOpen] = useState(false);
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('qris');
+  const [internalCart, setInternalCart] = useState<CartItem[]>([]);
+  const [internalCartOpen, setInternalCartOpen] = useState(false);
+  const cart = controlledCart ?? internalCart;
+  const setCart = onChangeCart ?? setInternalCart;
+  const cartOpen = controlledCartOpen ?? internalCartOpen;
+  const setCartOpen = onSetCartOpen ?? setInternalCartOpen;
+
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('dana');
   const [shippingAddress, setShippingAddress] = useState(
     currentUser ? `Posko Korwil ${currentUser.korwil}` : 'Posko Pusat Jakarta'
   );
@@ -141,14 +225,40 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
   // Tracking update input
   const [trackingLoc, setTrackingLoc] = useState('Posko Transit Cirebon');
 
-  const korwils = useMemo(
-    () => Array.from(new Set(products.map((p) => p.sellerKorwil))).sort(),
+  const approvedProducts = useMemo(
+    () => products.filter((p) => (p.approvalStatus ?? 'approved') === 'approved'),
     [products]
+  );
+
+  const myPendingCount = useMemo(
+    () =>
+      products.filter(
+        (p) =>
+          p.sellerId === currentUser?.id && (p.approvalStatus ?? 'approved') === 'pending'
+      ).length,
+    [products, currentUser?.id]
+  );
+
+  const sellerInventoryProducts = useMemo(
+    () =>
+      products.filter(
+        (p) =>
+          currentUser?.role === 'admin' ||
+          currentUser?.role === 'pengurus' ||
+          p.sellerId === currentUser?.id ||
+          (p.approvalStatus ?? 'approved') === 'approved'
+      ),
+    [products, currentUser?.id, currentUser?.role]
+  );
+
+  const korwils = useMemo(
+    () => Array.from(new Set(approvedProducts.map((p) => p.sellerKorwil))).sort(),
+    [approvedProducts]
   );
 
   const filteredProducts = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return products
+    return approvedProducts
       .filter((p) => {
         if (category !== 'all' && p.category !== category) return false;
         if (korwilFilter !== 'all' && p.sellerKorwil !== korwilFilter) return false;
@@ -170,7 +280,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
         if (sortBy === 'newest') return b.updatedAt.localeCompare(a.updatedAt);
         return b.soldCount - a.soldCount;
       });
-  }, [products, search, category, korwilFilter, stockFilter, maxPrice, sortBy]);
+  }, [approvedProducts, search, category, korwilFilter, stockFilter, maxPrice, sortBy]);
 
   const cartItemsDetailed = useMemo(
     () =>
@@ -190,6 +300,92 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
 
   const cartCount = useMemo(() => cart.reduce((sum, item) => sum + item.qty, 0), [cart]);
 
+  const sharedProduct = useMemo(
+    () =>
+      sharedProductId
+        ? approvedProducts.find((p) => p.id === sharedProductId) || null
+        : null,
+    [approvedProducts, sharedProductId]
+  );
+
+  const buildProductShareUrl = (productId: string) => {
+    if (typeof window === 'undefined') return `?produk=${encodeURIComponent(productId)}`;
+    const url = new URL(window.location.href);
+    url.search = '';
+    url.hash = '';
+    url.searchParams.set('produk', productId);
+    return url.toString();
+  };
+
+  const copyTextToClipboard = async (text: string): Promise<boolean> => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      // Fallback to execCommand below
+    }
+    try {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      const copied = document.execCommand('copy');
+      document.body.removeChild(textarea);
+      return copied;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleCopyProductLink = async (prod: Product) => {
+    const shareUrl = buildProductShareUrl(prod.id);
+    const ok = await copyTextToClipboard(shareUrl);
+    if (ok) {
+      setCopiedProductId(prod.id);
+      setTimeout(() => {
+        setCopiedProductId((curr) => (curr === prod.id ? null : curr));
+      }, 2500);
+      onShareNotice?.(
+        'Link Produk Disalin',
+        `Tautan "${prod.title}" siap dibagikan ke non-member atau anggota.`
+      );
+    }
+  };
+
+  const handleShareProduct = async (prod: Product) => {
+    const shareUrl = buildProductShareUrl(prod.id);
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: `${prod.title} — Pasar KPL`,
+          text: `${prod.title} (${formatCurrencyIDR(prod.price)}) di Pasar Komunitas KPL`,
+          url: shareUrl,
+        });
+        return;
+      } catch {
+        // If user cancelled or share failed, fallback to copy link
+      }
+    }
+    await handleCopyProductLink(prod);
+  };
+
+  const handleCopyDanaNumber = async () => {
+    const ok = await copyTextToClipboard(DANA_PAYMENT_NUMBER);
+    if (ok) {
+      setCopiedDana(true);
+      setTimeout(() => setCopiedDana(false), 2500);
+      onShareNotice?.(
+        'Nomor DANA Disalin',
+        `DANA ${DANA_PAYMENT_NUMBER} a.n. ${DANA_ACCOUNT_NAME} siap untuk pembayaran.`
+      );
+    }
+  };
+
   const addToCart = (productId: string) => {
     setCart((prev) => {
       const existing = prev.find((i) => i.productId === productId);
@@ -198,6 +394,15 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
       }
       return [...prev, { productId, qty: 1 }];
     });
+  };
+
+  const handleBuyNow = (productId: string) => {
+    setCart((prev) => {
+      const existing = prev.find((i) => i.productId === productId);
+      if (existing) return prev;
+      return [...prev, { productId, qty: 1 }];
+    });
+    setCartOpen(true);
   };
 
   const updateCartQty = (productId: string, delta: number) => {
@@ -211,6 +416,12 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
   const handleCheckoutSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (cart.length === 0) return;
+    if (!currentUser) {
+      onRequireLogin?.(
+        'Pembeli harus login atau daftar akun terlebih dahulu sebelum melakukan checkout pesanan.'
+      );
+      return;
+    }
     setCheckingOut(true);
     try {
       await onCheckout({
@@ -241,7 +452,9 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
       });
       setNewTitle('');
       setNewDesc('');
-      setSubTab('shop');
+      if (currentUser?.role === 'admin') {
+        setSubTab('shop');
+      }
     } finally {
       setCreatingProduct(false);
     }
@@ -281,11 +494,17 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-200 dark:border-neutral-800 pb-4">
         <div className="flex items-center gap-1 p-1 rounded-xl bg-neutral-100 dark:bg-neutral-800 overflow-x-auto">
           {(
-            [
-              ['shop', 'Belanja', ShoppingBag],
-              ['track', t.trackOrder, Truck],
-              ['budget', t.budgetManager, Wallet],
-            ] as const
+            (currentUser
+              ? [
+                  ['shop', 'Belanja', ShoppingBag],
+                  ['track', t.trackOrder, Truck],
+                  ['budget', t.budgetManager, Wallet],
+                ]
+              : [['shop', 'Belanja Pasar', ShoppingBag]]) as readonly [
+              'shop' | 'track' | 'budget',
+              string,
+              React.ComponentType<{ className?: string }>
+            ][]
           ).map(([key, label, Icon]) => (
             <button
               key={key}
@@ -496,17 +715,169 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
             )}
           </div>
 
+          {/* Pending Seller Notice in Shop */}
+          {myPendingCount > 0 && (
+            <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/50 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950 dark:text-amber-200">
+              <span className="flex items-center gap-2 font-semibold">
+                <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>
+                  Anda memiliki {myPendingCount} produk yang sedang menunggu persetujuan (ACC) Admin sebelum tampil di katalog belanja.
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setSubTab('sell')}
+                className="font-bold underline hover:opacity-80"
+              >
+                Lihat Status Pengajuan
+              </button>
+            </div>
+          )}
+
+          {/* Shared Product Spotlight Card (Opened via ?produk=<id> link by non-members or members) */}
+          {sharedProductId && (
+            sharedProduct ? (
+              <div className="rounded-2xl border-2 border-[#EF1010] bg-white dark:bg-neutral-900 overflow-hidden shadow-lg">
+                <div className="bg-[#09090B] text-white px-5 py-3 flex items-center justify-between gap-3 border-b border-[#FFE600]/40">
+                  <div className="flex items-center gap-2 text-xs font-bold text-[#FFE600]">
+                    <ShoppingBag className="w-4 h-4 shrink-0" />
+                    <span>Produk Pilihan dari Tautan Bagikan</span>
+                  </div>
+                  {onClearSharedProduct && (
+                    <button
+                      type="button"
+                      onClick={onClearSharedProduct}
+                      aria-label="Tutup sorotan produk"
+                      className="p-1 rounded-lg text-neutral-300 hover:text-white hover:bg-neutral-800"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-5 p-5 items-center">
+                  <div className="md:col-span-5 aspect-[4/3] rounded-xl overflow-hidden bg-neutral-100 dark:bg-neutral-950">
+                    {sharedProduct.imageUrl ? (
+                      <img
+                        src={sharedProduct.imageUrl}
+                        alt={sharedProduct.title}
+                        referrerPolicy="no-referrer"
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <div className="h-full w-full flex flex-col items-center justify-center p-6 bg-gradient-to-br from-neutral-900 via-neutral-950 to-red-950 text-white">
+                        <Package className="w-10 h-10 text-amber-400 mb-3" />
+                        <span className="font-mono-tabular text-xs font-semibold tracking-wider text-amber-300">
+                          {sharedProduct.sku}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="md:col-span-7 space-y-3">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400">
+                      <span className="font-mono-tabular font-bold text-red-600">
+                        {sharedProduct.sku}
+                      </span>
+                      <span>·</span>
+                      <span>{sharedProduct.category.toUpperCase()}</span>
+                      <span>·</span>
+                      <span>{sharedProduct.sellerKorwil}</span>
+                      <span>·</span>
+                      <span className="font-mono-tabular">Stok {sharedProduct.stock}</span>
+                    </div>
+
+                    <h2 className="font-display text-xl font-bold text-neutral-950 dark:text-white">
+                      {sharedProduct.title}
+                    </h2>
+
+                    <p className="text-sm text-neutral-600 dark:text-neutral-300 leading-relaxed">
+                      {sharedProduct.description}
+                    </p>
+
+                    <div className="text-xs text-neutral-500 dark:text-neutral-400">
+                      Penjual:{' '}
+                      <span className="font-semibold text-neutral-900 dark:text-white">
+                        {sharedProduct.sellerName}
+                      </span>{' '}
+                      · Terjual {sharedProduct.soldCount} unit
+                    </div>
+
+                    <div className="font-mono-tabular text-2xl font-extrabold text-neutral-950 dark:text-[#FFE600]">
+                      {formatCurrencyIDR(sharedProduct.price)}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                      <button
+                        type="button"
+                        disabled={sharedProduct.stock <= 0}
+                        onClick={() => handleBuyNow(sharedProduct.id)}
+                        className="rounded-xl bg-[#EF1010] px-5 py-2.5 text-xs font-bold text-white hover:bg-red-700 transition-colors disabled:opacity-40 min-h-[42px]"
+                      >
+                        {sharedProduct.stock > 0 ? 'Beli Sekarang' : 'Stok Habis'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={sharedProduct.stock <= 0}
+                        onClick={() => addToCart(sharedProduct.id)}
+                        className="rounded-xl bg-neutral-950 dark:bg-white px-4 py-2.5 text-xs font-bold text-white dark:text-neutral-950 hover:opacity-90 transition-opacity disabled:opacity-40 min-h-[42px]"
+                      >
+                        {t.addToCart}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyProductLink(sharedProduct)}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-neutral-200 dark:border-neutral-700 px-3.5 py-2.5 text-xs font-semibold text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 min-h-[42px]"
+                      >
+                        {copiedProductId === sharedProduct.id ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-emerald-600" />
+                            <span className="text-emerald-600 dark:text-emerald-400">Link Disalin</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>Salin Link</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-red-200 dark:border-red-900/70 bg-red-50 dark:bg-red-950/40 px-4 py-3 flex items-center justify-between gap-3 text-xs text-red-800 dark:text-red-200">
+                <span>
+                  Tautan produk tidak ditemukan atau barang belum disetujui (ACC) oleh Admin.
+                </span>
+                {onClearSharedProduct && (
+                  <button
+                    type="button"
+                    onClick={onClearSharedProduct}
+                    className="font-bold underline shrink-0"
+                  >
+                    Tutup
+                  </button>
+                )}
+              </div>
+            )
+          )}
+
           {/* Product Grid */}
           {filteredProducts.length === 0 ? (
             <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 p-12 text-center">
-              {products.length === 0 ? (
+              {approvedProducts.length === 0 ? (
                 <>
                   <p className="text-sm font-semibold text-neutral-800 dark:text-neutral-200">
-                    Belum ada produk di pasar komunitas.
+                    Belum ada produk yang disetujui Admin di pasar komunitas.
                   </p>
                   <button
                     type="button"
-                    onClick={() => setSubTab('sell')}
+                    onClick={() =>
+                      currentUser
+                        ? setSubTab('sell')
+                        : onRequireLogin?.('Masuk atau daftar akun terlebih dahulu untuk menjual produk.')
+                    }
                     className="mt-3 rounded-lg bg-[#EF1010] px-4 py-2 text-xs font-semibold text-white hover:bg-red-700"
                   >
                     {t.sellProduct}
@@ -588,24 +959,56 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
                     </div>
                   </div>
 
-                  <div className="px-5 pb-5 pt-3 border-t border-neutral-100 dark:border-neutral-800 flex items-center justify-between gap-3">
-                    <div>
-                      <div className="font-mono-tabular text-base font-bold text-neutral-950 dark:text-white">
-                        {formatCurrencyIDR(prod.price)}
+                  <div className="px-5 pb-5 pt-3 border-t border-neutral-100 dark:border-neutral-800 space-y-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <div className="font-mono-tabular text-base font-bold text-neutral-950 dark:text-white">
+                          {formatCurrencyIDR(prod.price)}
+                        </div>
+                        <div className="text-[11px] text-neutral-500 font-mono-tabular">
+                          Terjual {prod.soldCount} unit
+                        </div>
                       </div>
-                      <div className="text-[11px] text-neutral-500 font-mono-tabular">
-                        Terjual {prod.soldCount} unit
-                      </div>
+
+                      <button
+                        type="button"
+                        disabled={prod.stock <= 0}
+                        onClick={() => addToCart(prod.id)}
+                        className="rounded-xl bg-neutral-950 dark:bg-white px-4 py-2 text-xs font-bold text-white dark:text-neutral-950 hover:bg-red-600 dark:hover:bg-amber-400 dark:hover:text-neutral-950 transition-colors disabled:opacity-40 whitespace-nowrap min-h-[40px]"
+                      >
+                        {prod.stock > 0 ? t.addToCart : 'Stok Habis'}
+                      </button>
                     </div>
 
-                    <button
-                      type="button"
-                      disabled={prod.stock <= 0}
-                      onClick={() => addToCart(prod.id)}
-                      className="rounded-xl bg-neutral-950 dark:bg-white px-4 py-2 text-xs font-bold text-white dark:text-neutral-950 hover:bg-red-600 dark:hover:bg-amber-400 dark:hover:text-neutral-950 transition-colors disabled:opacity-40 whitespace-nowrap min-h-[40px]"
-                    >
-                      {prod.stock > 0 ? t.addToCart : 'Stok Habis'}
-                    </button>
+                    <div className="flex items-center gap-2 pt-2 border-t border-neutral-100 dark:border-neutral-800/80">
+                      <button
+                        type="button"
+                        onClick={() => handleCopyProductLink(prod)}
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 px-3 py-1.5 text-[11px] font-semibold text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors"
+                      >
+                        {copiedProductId === prod.id ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-emerald-600" />
+                            <span className="text-emerald-600 dark:text-emerald-400">Link Disalin</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>Salin Link Produk</span>
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleShareProduct(prod)}
+                        aria-label={`Bagikan tautan ${prod.title}`}
+                        title="Bagikan Link Produk"
+                        className="inline-flex items-center justify-center gap-1 rounded-lg border border-neutral-200 dark:border-neutral-700 px-3 py-1.5 text-[11px] font-semibold text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors"
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                        <span>Bagikan</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               ))}
@@ -625,7 +1028,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
               Pasang Produk Komunitas Baru
             </h2>
             <p className="text-xs text-neutral-500">
-              Stok akan berkurang otomatis setiap transaksi berhasil dan dapat disinkronkan ke marketplace pihak ketiga.
+              Barang yang diajukan anggota akan ditinjau &amp; di-ACC Admin terlebih dahulu sebelum tampil di katalog belanja.
             </p>
 
             <div>
@@ -726,63 +1129,101 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
                 Manajemen Stok Produk Otomatis
               </h2>
               <span className="text-xs text-neutral-500 font-mono-tabular">
-                {products.length} SKU
+                {sellerInventoryProducts.length} SKU
               </span>
             </div>
             <div className="divide-y divide-neutral-100 dark:divide-neutral-800">
-              {products.map((p) => {
-                const canEdit =
-                  currentUser &&
-                  (currentUser.role === 'admin' || currentUser.id === p.sellerId);
-                return (
-                  <div
-                    key={p.id}
-                    className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                  >
-                    <div>
-                      <div className="text-xs font-mono-tabular text-neutral-500">
-                        {p.sku} · {p.sellerName} ({p.sellerKorwil})
+              {sellerInventoryProducts.length === 0 ? (
+                <div className="p-8 text-center text-xs text-neutral-500">
+                  Belum ada produk terdaftar. Ajukan produk baru di formulir sebelah kiri.
+                </div>
+              ) : (
+                sellerInventoryProducts.map((p) => {
+                  const canEdit =
+                    currentUser &&
+                    (currentUser.role === 'admin' || currentUser.id === p.sellerId);
+                  const approvalStatus = p.approvalStatus || 'approved';
+                  return (
+                    <div
+                      key={p.id}
+                      className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2 text-xs font-mono-tabular text-neutral-500">
+                          <span>
+                            {p.sku} · {p.sellerName} ({p.sellerKorwil})
+                          </span>
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-sans font-bold ${
+                              approvalStatus === 'approved'
+                                ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                : approvalStatus === 'rejected'
+                                ? 'bg-red-50 text-red-700 dark:bg-red-950/60 dark:text-red-300'
+                                : 'bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                            }`}
+                          >
+                            {approvalStatus === 'approved' ? (
+                              <CheckCircle2 className="w-3 h-3" />
+                            ) : approvalStatus === 'rejected' ? (
+                              <XCircle className="w-3 h-3" />
+                            ) : (
+                              <Clock className="w-3 h-3" />
+                            )}
+                            <span>
+                              {approvalStatus === 'approved'
+                                ? 'Disetujui Admin'
+                                : approvalStatus === 'rejected'
+                                ? 'Ditolak Admin'
+                                : 'Menunggu ACC Admin'}
+                            </span>
+                          </span>
+                        </div>
+                        <div className="font-semibold text-sm text-neutral-950 dark:text-white">
+                          {p.title}
+                        </div>
+                        <div className="text-xs text-neutral-500 font-mono-tabular">
+                          {formatCurrencyIDR(p.price)} · Terjual {p.soldCount} ·{' '}
+                          {p.externalMarketplaceSynced ? 'API Sinkron Aktif' : 'Internal Komunitas'}
+                        </div>
+                        {approvalStatus === 'rejected' && p.rejectionNote && (
+                          <div className="text-[11px] text-red-600 dark:text-red-400">
+                            Catatan Admin: {p.rejectionNote}
+                          </div>
+                        )}
                       </div>
-                      <div className="font-semibold text-sm text-neutral-950 dark:text-white">
-                        {p.title}
-                      </div>
-                      <div className="text-xs text-neutral-500 font-mono-tabular mt-0.5">
-                        {formatCurrencyIDR(p.price)} · Terjual {p.soldCount} ·{' '}
-                        {p.externalMarketplaceSynced ? 'API Sinkron Aktif' : 'Internal Komunitas'}
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span
+                          className={`font-mono-tabular text-xs font-bold px-2.5 py-1 rounded-lg ${
+                            p.stock <= 5
+                              ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                              : 'bg-neutral-100 text-neutral-800 dark:bg-neutral-800 dark:text-neutral-200'
+                          }`}
+                        >
+                          Stok: {p.stock}
+                        </span>
+                        {canEdit && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => onUpdateStock(p.id, Math.max(0, p.stock - 1))}
+                              className="rounded-lg border border-neutral-200 dark:border-neutral-700 px-2.5 py-1 text-xs font-bold hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                            >
+                              -1
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onUpdateStock(p.id, p.stock + 5)}
+                              className="rounded-lg border border-neutral-200 dark:border-neutral-700 px-2.5 py-1 text-xs font-bold hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                            >
+                              +5
+                            </button>
+                          </>
+                        )}
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span
-                        className={`font-mono-tabular text-xs font-bold px-2.5 py-1 rounded-lg ${
-                          p.stock <= 5
-                            ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
-                            : 'bg-neutral-100 text-neutral-800 dark:bg-neutral-800 dark:text-neutral-200'
-                        }`}
-                      >
-                        Stok: {p.stock}
-                      </span>
-                      {canEdit && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => onUpdateStock(p.id, Math.max(0, p.stock - 1))}
-                            className="rounded-lg border border-neutral-200 dark:border-neutral-700 px-2.5 py-1 text-xs font-bold hover:bg-neutral-100 dark:hover:bg-neutral-800"
-                          >
-                            -1
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onUpdateStock(p.id, p.stock + 5)}
-                            className="rounded-lg border border-neutral-200 dark:border-neutral-700 px-2.5 py-1 text-xs font-bold hover:bg-neutral-100 dark:hover:bg-neutral-800"
-                          >
-                            +5
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
+                  );
+                })
+              )}
             </div>
           </div>
         </div>
@@ -915,30 +1356,77 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
       {subTab === 'budget' && (
         <div className="space-y-6">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 p-5">
-              <div className="text-xs text-neutral-500">Saldo Dompet KPL</div>
-              <div className="mt-1 font-mono-tabular text-2xl font-bold text-neutral-950 dark:text-white">
-                {formatCurrencyIDR(currentUser?.walletBalance || 0)}
+            <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 p-5 flex flex-col justify-between">
+              <div>
+                <div className="text-xs text-neutral-500">Saldo Dompet KPL</div>
+                <div className="mt-1 font-mono-tabular text-2xl font-bold text-neutral-950 dark:text-white">
+                  {formatCurrencyIDR(currentUser?.walletBalance || 0)}
+                </div>
               </div>
               <div className="mt-3 flex flex-wrap gap-2">
                 <button
                   type="button"
-                  onClick={() => onTopupWallet(500000, 'VA BCA Instan')}
-                  className="rounded-lg bg-neutral-950 dark:bg-white px-3 py-1.5 text-xs font-semibold text-white dark:text-neutral-950"
+                  onClick={() =>
+                    onTopupWallet(500000, `DANA ${DANA_PAYMENT_NUMBER} a.n. ${DANA_ACCOUNT_NAME}`)
+                  }
+                  className="rounded-lg bg-[#118EEA] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0d7cd1]"
                 >
-                  + Isi Rp 500rb
+                  + Isi Rp 500rb (DANA)
                 </button>
                 <button
                   type="button"
-                  onClick={() => onTopupWallet(1000000, 'QRIS Instan')}
-                  className="rounded-lg border border-neutral-200 dark:border-neutral-700 px-3 py-1.5 text-xs font-semibold text-neutral-800 dark:text-neutral-200"
+                  onClick={() =>
+                    onTopupWallet(
+                      1000000,
+                      `QRIS → DANA ${DANA_PAYMENT_NUMBER} a.n. ${DANA_ACCOUNT_NAME}`
+                    )
+                  }
+                  className="rounded-lg border border-neutral-200 dark:border-neutral-700 px-3 py-1.5 text-xs font-semibold text-neutral-800 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800"
                 >
-                  + Isi Rp 1jt
+                  + Isi Rp 1jt (QRIS → DANA)
                 </button>
               </div>
             </div>
 
-            <div className="md:col-span-2 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 p-5 flex flex-col justify-between">
+            {/* Kartu Pembayaran Resmi DANA Marketplace */}
+            <div className="rounded-2xl bg-gradient-to-br from-[#118EEA] via-[#0E79CC] to-[#085496] p-5 text-white shadow-lg flex flex-col justify-between">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-sky-100">
+                    Kartu Pembayaran Marketplace
+                  </div>
+                  <div className="mt-0.5 font-display text-lg font-extrabold tracking-tight">
+                    DANA Official
+                  </div>
+                </div>
+                <span className="inline-flex items-center gap-1 rounded-md bg-white/15 px-2 py-1 text-[10px] font-bold uppercase tracking-wide">
+                  <QrCode className="w-3.5 h-3.5" />
+                  QRIS Ready
+                </span>
+              </div>
+
+              <div className="mt-4">
+                <div className="text-[11px] text-sky-100">Nomor DANA &amp; Tujuan QRIS</div>
+                <div className="mt-0.5 flex items-center justify-between gap-2">
+                  <span className="font-mono-tabular text-lg font-extrabold tracking-wider">
+                    {DANA_PAYMENT_NUMBER}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleCopyDanaNumber}
+                    className="inline-flex items-center gap-1 rounded-lg bg-white text-[#085496] px-2.5 py-1 text-[11px] font-bold hover:bg-sky-50 transition-colors shrink-0"
+                  >
+                    {copiedDana ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedDana ? 'Disalin' : 'Salin'}</span>
+                  </button>
+                </div>
+                <div className="mt-1 text-xs font-semibold text-white/95">
+                  a.n. {DANA_ACCOUNT_NAME}
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 p-5 flex flex-col justify-between">
               <div className="flex items-center justify-between">
                 <div>
                   <div className="text-xs text-neutral-500">Pemakaian Anggaran Belanja Bulan Ini</div>
@@ -1092,7 +1580,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
 
                   <div>
                     <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300 mb-2">
-                      Metode Pembayaran (Langsung & Gateway Pihak Ketiga)
+                      Kartu &amp; Metode Pembayaran Marketplace
                     </label>
                     <div className="space-y-2">
                       {PAYMENT_OPTIONS.map((pm) => (
@@ -1102,7 +1590,9 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
                           onClick={() => setPaymentMethod(pm.id)}
                           className={`w-full text-left rounded-xl border p-3 transition-colors ${
                             paymentMethod === pm.id
-                              ? 'border-red-600 bg-red-50/70 dark:bg-red-950/30'
+                              ? pm.id === 'dana' || pm.id === 'qris'
+                                ? 'border-[#118EEA] bg-sky-50/80 dark:bg-sky-950/30'
+                                : 'border-red-600 bg-red-50/70 dark:bg-red-950/30'
                               : 'border-neutral-200 dark:border-neutral-800'
                           }`}
                         >
@@ -1113,6 +1603,90 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
                         </button>
                       ))}
                     </div>
+
+                    {(paymentMethod === 'dana' || paymentMethod === 'qris') && (
+                      <div className="mt-3 rounded-2xl bg-gradient-to-br from-[#118EEA] via-[#0E79CC] to-[#085496] p-4 text-white shadow-lg space-y-3">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <Smartphone className="w-4 h-4 text-sky-100 shrink-0" />
+                            <div>
+                              <div className="text-[10px] font-bold uppercase tracking-wider text-sky-100">
+                                {paymentMethod === 'qris'
+                                  ? 'QRIS → Dialihkan ke DANA'
+                                  : 'Kartu Pembayaran DANA Resmi'}
+                              </div>
+                              <div className="text-sm font-extrabold">
+                                DANA · a.n. {DANA_ACCOUNT_NAME}
+                              </div>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleCopyDanaNumber}
+                            className="inline-flex items-center gap-1 rounded-lg bg-white text-[#085496] px-2.5 py-1 text-[11px] font-bold hover:bg-sky-50 transition-colors shrink-0"
+                          >
+                            {copiedDana ? (
+                              <Check className="w-3.5 h-3.5" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" />
+                            )}
+                            <span>{copiedDana ? 'Disalin' : 'Salin No.'}</span>
+                          </button>
+                        </div>
+
+                        <div className="rounded-xl bg-white/15 px-3 py-2 flex items-center justify-between gap-2">
+                          <div>
+                            <div className="text-[10px] text-sky-100">Nomor DANA Tujuan</div>
+                            <div className="font-mono-tabular text-base font-extrabold tracking-wider">
+                              {DANA_PAYMENT_NUMBER}
+                            </div>
+                          </div>
+                          <div className="text-right">
+                            <div className="text-[10px] text-sky-100">Atas Nama</div>
+                            <div className="text-xs font-bold">{DANA_ACCOUNT_NAME}</div>
+                          </div>
+                        </div>
+
+                        {paymentMethod === 'qris' && (
+                          <div className="rounded-xl bg-white p-3 text-neutral-900 flex items-center gap-3">
+                            <svg
+                              viewBox="0 0 20 20"
+                              className="w-20 h-20 shrink-0 rounded-md border border-neutral-200 p-1 bg-white"
+                              aria-label={`QRIS DANA ${DANA_PAYMENT_NUMBER} a.n. ${DANA_ACCOUNT_NAME}`}
+                            >
+                              {QR_MATRIX.map((row, y) =>
+                                row.map((cell, x) =>
+                                  cell ? (
+                                    <rect
+                                      key={`${x}-${y}`}
+                                      x={x}
+                                      y={y}
+                                      width={1}
+                                      height={1}
+                                      fill="#09090B"
+                                    />
+                                  ) : null
+                                )
+                              )}
+                            </svg>
+                            <div className="min-w-0 space-y-1">
+                              <div className="inline-flex items-center gap-1 rounded bg-[#118EEA]/10 text-[#085496] px-1.5 py-0.5 text-[10px] font-bold">
+                                <QrCode className="w-3 h-3" />
+                                <span>QRIS → DANA {DANA_PAYMENT_NUMBER}</span>
+                              </div>
+                              <p className="text-[11px] leading-snug text-neutral-700">
+                                Pembayaran <strong>QRIS</strong> diarahkan ke akun{' '}
+                                <strong>DANA {DANA_PAYMENT_NUMBER}</strong> a.n.{' '}
+                                <strong>{DANA_ACCOUNT_NAME}</strong>.
+                              </p>
+                              <div className="font-mono-tabular text-xs font-bold text-[#085496]">
+                                Nominal: {formatCurrencyIDR(cartTotal)}
+                              </div>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </>
               )}
@@ -1127,36 +1701,59 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
                       {formatCurrencyIDR(cartTotal)}
                     </span>
                   </div>
-                  <button
-                    type="submit"
-                    disabled={checkingOut}
-                    className="w-full rounded-xl bg-red-600 py-3 text-sm font-bold text-white hover:bg-red-700 transition-colors disabled:opacity-50"
-                  >
-                    {checkingOut ? 'Memproses Pembayaran...' : t.checkout}
-                  </button>
+
+                  {!currentUser ? (
+                    <div className="space-y-3">
+                      <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/50 p-3 text-xs text-amber-950 dark:text-amber-200 leading-relaxed">
+                        <strong>Login Diperlukan:</strong> Untuk melanjutkan pembelian &amp; checkout di Pasar Komunitas, pembeli wajib masuk atau mendaftar akun terlebih dahulu.
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onRequireLogin?.(
+                            'Silakan masuk atau daftar akun terlebih dahulu untuk menyelesaikan checkout pesanan Anda.'
+                          )
+                        }
+                        className="w-full flex items-center justify-center gap-2 rounded-xl bg-[#EF1010] py-3 text-sm font-bold text-white hover:bg-red-700 transition-colors"
+                      >
+                        <LogIn className="w-4 h-4" />
+                        <span>Masuk / Daftar untuk Checkout</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="submit"
+                      disabled={checkingOut}
+                      className="w-full rounded-xl bg-red-600 py-3 text-sm font-bold text-white hover:bg-red-700 transition-colors disabled:opacity-50"
+                    >
+                      {checkingOut ? 'Memproses Pembayaran...' : t.checkout}
+                    </button>
+                  )}
                 </div>
               )}
             </form>
           </div>
         </div>
       )}
-      {/* Floating Icon-Only Jual Produk Button directly above Floating Chat button */}
-      <button
-        type="button"
-        onClick={() => {
-          setSubTab((prev) => (prev === 'sell' ? 'shop' : 'sell'));
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        }}
-        aria-label={t.sellProduct}
-        title={t.sellProduct}
-        className={`fixed right-[max(1rem,env(safe-area-inset-right,0px))] bottom-[calc(8.5rem+env(safe-area-inset-bottom,0px))] md:bottom-[5.25rem] md:right-6 z-40 h-12 w-12 rounded-full shadow-xl border-2 flex items-center justify-center hover:scale-105 active:scale-95 transition-all no-print ${
-          subTab === 'sell'
-            ? 'bg-[#FFE600] border-[#EF1010] text-[#09090B]'
-            : 'bg-[#EF1010] border-[#FFE600] text-white hover:bg-red-700'
-        }`}
-      >
-        <Store className="w-5 h-5 shrink-0" />
-      </button>
+      {/* Floating Icon-Only Jual Produk Button directly above Floating Chat button (members only) */}
+      {currentUser && (
+        <button
+          type="button"
+          onClick={() => {
+            setSubTab((prev) => (prev === 'sell' ? 'shop' : 'sell'));
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          aria-label={t.sellProduct}
+          title={t.sellProduct}
+          className={`fixed right-[max(1rem,env(safe-area-inset-right,0px))] bottom-[calc(8.5rem+env(safe-area-inset-bottom,0px))] md:bottom-[5.25rem] md:right-6 z-40 h-12 w-12 rounded-full shadow-xl border-2 flex items-center justify-center hover:scale-105 active:scale-95 transition-all no-print ${
+            subTab === 'sell'
+              ? 'bg-[#FFE600] border-[#EF1010] text-[#09090B]'
+              : 'bg-[#EF1010] border-[#FFE600] text-white hover:bg-red-700'
+          }`}
+        >
+          <Store className="w-5 h-5 shrink-0" />
+        </button>
+      )}
     </div>
   );
 };

@@ -198,7 +198,7 @@ export const InteractiveOsmMap: React.FC<InteractiveOsmMapProps> = ({
     el.style.cursor = isPickingOnMap ? 'crosshair' : '';
   }, [isPickingOnMap]);
 
-  // Update Street Map Tile Layer (Carto Voyager / Dark Matter with automatic OpenStreetMap fallback)
+  // Update Street Map Tile Layer (Keyless OpenStreetMap primary with Esri World Street Map fallback)
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -208,15 +208,10 @@ export const InteractiveOsmMap: React.FC<InteractiveOsmMapProps> = ({
       tileLayerRef.current = null;
     }
 
-    const primaryUrl = darkMode
-      ? 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png'
-      : 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png';
-
     let fallbackApplied = false;
-    const layer = L.tileLayer(primaryUrl, {
+    const layer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 19,
-      subdomains: 'abcd',
-      attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
+      attribution: '&copy; OpenStreetMap contributors',
     });
 
     layer.on('tileerror', () => {
@@ -225,17 +220,20 @@ export const InteractiveOsmMap: React.FC<InteractiveOsmMapProps> = ({
       if (tileLayerRef.current) {
         mapRef.current.removeLayer(tileLayerRef.current);
       }
-      const osmLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        maxZoom: 19,
-        attribution: '&copy; OpenStreetMap contributors',
-      });
-      osmLayer.addTo(mapRef.current);
-      tileLayerRef.current = osmLayer;
+      const esriLayer = L.tileLayer(
+        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+        {
+          maxZoom: 19,
+          attribution: 'Tiles &copy; Esri',
+        }
+      );
+      esriLayer.addTo(mapRef.current);
+      tileLayerRef.current = esriLayer;
     });
 
     layer.addTo(map);
     tileLayerRef.current = layer;
-  }, [darkMode]);
+  }, []);
 
   // Pan/zoom on explicit focusTarget
   useEffect(() => {
@@ -362,7 +360,10 @@ export const InteractiveOsmMap: React.FC<InteractiveOsmMapProps> = ({
 
   return (
     <div className="relative h-full w-full isolate z-0">
-      <div ref={containerRef} className="h-full w-full z-0" />
+      <div
+        ref={containerRef}
+        className={`h-full w-full z-0 ${darkMode ? 'kpl-leaflet-dark' : ''}`}
+      />
 
       {selectedMember && (
         <div className="absolute bottom-3 left-3 right-16 sm:right-auto sm:w-[340px] z-20 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white/95 dark:bg-neutral-900/95 p-3.5 shadow-2xl backdrop-blur-md text-neutral-900 dark:text-white">
