@@ -405,6 +405,88 @@ export function subscribeRtdbConnection(
   }
 }
 
+function parseKplSnapshot(
+  raw: Record<string, any>,
+  userId: string,
+  userRole: MemberRole
+): { snapshot: KplSnapshot; current?: Member } {
+  const authVal = (raw.auth || {}) as Partial<RtdbAuthNode>;
+
+  const members = toList<Member>(raw.members).map((m) => ({
+    ...m,
+    walletBalance: m.id === userId ? m.walletBalance || 0 : 0,
+    monthlyBudgetLimit: m.id === userId ? m.monthlyBudgetLimit || 2000000 : 0,
+    avatarUrl: m.avatarUrl || '',
+  }));
+
+  const sosAlerts = toList<SosAlert>(raw.sosAlerts)
+    .map((s) => ({ ...s, responders: toList<SosAlert['responders'][number]>(s.responders) }))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+  const products = toList<Product>(raw.products)
+    .map((p) => ({
+      ...p,
+      approvalStatus: p.approvalStatus || 'approved',
+      externalChannels: toList<string>(p.externalChannels),
+    }))
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+
+  const orders = toList<Order>(raw.orders)
+    .filter(
+      (o) =>
+        userRole === 'admin' ||
+        userRole === 'pengurus' ||
+        o.buyerId === userId ||
+        o.sellerId === userId
+    )
+    .map((o) => ({
+      ...o,
+      items: toList<Order['items'][number]>(o.items),
+      checkpoints: toList<Order['checkpoints'][number]>(o.checkpoints),
+    }))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+  const transactions = toList<WalletTransaction>(raw.transactions)
+    .filter((t) => userRole === 'admin' || t.memberId === userId)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+  const chatMessages = toList<ChatMessage>(raw.chatMessages)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    .slice(-80);
+
+  const dailyLogs = toList<DailyActivityLog>(raw.dailyLogs)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .slice(0, 50);
+
+  const integrations = toList<ThirdPartyIntegration>(raw.integrations).map((i) =>
+    userRole === 'admin' ? i : { ...i, endpointUrl: '' }
+  );
+
+  const salesMonthlySeries = toList<{
+    month: string;
+    revenue: number;
+    orders: number;
+    trips: number;
+  }>(raw.salesMonthlySeries);
+
+  const current = members.find((m) => m.id === userId);
+  return {
+    snapshot: {
+      adminClaimed: Boolean(authVal.adminClaimed ?? true),
+      members,
+      sosAlerts,
+      products,
+      orders,
+      transactions,
+      chatMessages,
+      dailyLogs,
+      integrations,
+      salesMonthlySeries,
+    },
+    current,
+  };
+}
+
 export function subscribeKplData(
   userId: string,
   userRole: MemberRole,
@@ -418,82 +500,9 @@ export function subscribeKplData(
     return onValue(
       kplRef,
       (snap) => {
-    const raw = (snap.val() || {}) as Record<string, any>;
-    const authVal = (raw.auth || {}) as Partial<RtdbAuthNode>;
-
-    const members = toList<Member>(raw.members).map((m) => ({
-      ...m,
-      walletBalance: m.id === userId ? m.walletBalance || 0 : 0,
-      monthlyBudgetLimit: m.id === userId ? m.monthlyBudgetLimit || 2000000 : 0,
-      avatarUrl: m.avatarUrl || '',
-    }));
-
-    const sosAlerts = toList<SosAlert>(raw.sosAlerts)
-      .map((s) => ({ ...s, responders: toList<SosAlert['responders'][number]>(s.responders) }))
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-
-    const products = toList<Product>(raw.products)
-      .map((p) => ({
-        ...p,
-        approvalStatus: p.approvalStatus || 'approved',
-        externalChannels: toList<string>(p.externalChannels),
-      }))
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-
-    const orders = toList<Order>(raw.orders)
-      .filter(
-        (o) =>
-          userRole === 'admin' ||
-          userRole === 'pengurus' ||
-          o.buyerId === userId ||
-          o.sellerId === userId
-      )
-      .map((o) => ({
-        ...o,
-        items: toList<Order['items'][number]>(o.items),
-        checkpoints: toList<Order['checkpoints'][number]>(o.checkpoints),
-      }))
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-
-    const transactions = toList<WalletTransaction>(raw.transactions)
-      .filter((t) => userRole === 'admin' || t.memberId === userId)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-
-    const chatMessages = toList<ChatMessage>(raw.chatMessages)
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-      .slice(-80);
-
-    const dailyLogs = toList<DailyActivityLog>(raw.dailyLogs)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-      .slice(0, 50);
-
-    const integrations = toList<ThirdPartyIntegration>(raw.integrations).map((i) =>
-      userRole === 'admin' ? i : { ...i, endpointUrl: '' }
-    );
-
-    const salesMonthlySeries = toList<{
-      month: string;
-      revenue: number;
-      orders: number;
-      trips: number;
-    }>(raw.salesMonthlySeries);
-
-      const current = members.find((m) => m.id === userId);
-      onData(
-        {
-          adminClaimed: Boolean(authVal.adminClaimed ?? true),
-          members,
-          sosAlerts,
-          products,
-          orders,
-          transactions,
-          chatMessages,
-          dailyLogs,
-          integrations,
-          salesMonthlySeries,
-        },
-        current
-      );
+        const raw = (snap.val() || {}) as Record<string, any>;
+        const { snapshot, current } = parseKplSnapshot(raw, userId, userRole);
+        onData(snapshot, current);
       },
       (err) => {
         onError?.(err);
@@ -503,6 +512,60 @@ export function subscribeKplData(
     onError?.(err instanceof Error ? err : new Error(String(err)));
     return () => {};
   }
+}
+
+export async function rtdbFetchKplSnapshot(
+  userId: string,
+  userRole: MemberRole
+): Promise<{ snapshot: KplSnapshot; current?: Member }> {
+  const db = getFirebaseDb();
+  const snap = await withTimeout(
+    get(ref(db, 'kpl')),
+    RTDB_INIT_TIMEOUT_MS,
+    'Timeout saat memperbarui data dari Firebase RTDB.'
+  );
+  const raw = (snap.val() || {}) as Record<string, any>;
+  return parseKplSnapshot(raw, userId, userRole);
+}
+
+export async function rtdbFetchPublicProducts(): Promise<Product[]> {
+  const db = getFirebaseDb();
+  const snap = await withTimeout(
+    get(ref(db, 'kpl/products')),
+    RTDB_INIT_TIMEOUT_MS,
+    'Timeout saat memperbarui katalog produk.'
+  );
+  return toList<Product>(snap.val())
+    .map((p) => ({
+      ...p,
+      approvalStatus: p.approvalStatus || 'approved',
+      externalChannels: toList<string>(p.externalChannels),
+    }))
+    .filter((p) => p.approvalStatus === 'approved')
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+export async function rtdbRestoreMemberSession(
+  memberId: string
+): Promise<{ token: string; member: Member } | null> {
+  if (!memberId) return null;
+  const db = getFirebaseDb();
+  const snap = await withTimeout(
+    get(ref(db, `kpl/members/${memberId}`)),
+    RTDB_INIT_TIMEOUT_MS,
+    'Timeout saat memverifikasi sesi anggota.'
+  );
+  if (!snap.exists()) return null;
+  const member = snap.val() as Member;
+  return {
+    token: `rtdb-${member.id}-${Date.now().toString(36)}`,
+    member: {
+      ...member,
+      walletBalance: member.walletBalance || 0,
+      monthlyBudgetLimit: member.monthlyBudgetLimit || 2000000,
+      avatarUrl: member.avatarUrl || '',
+    },
+  };
 }
 
 export function subscribePublicProducts(

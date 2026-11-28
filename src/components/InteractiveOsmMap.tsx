@@ -1,10 +1,11 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { CheckCircle2, Compass, X } from 'lucide-react';
+import { Check, CheckCircle2, Compass, Copy, ExternalLink, Phone, X } from 'lucide-react';
 import { GpsMapMode, Member, Order, SosAlert } from '../types';
 import { Dictionary } from '../i18n/translations';
 import { formatDistance } from '../lib/geo';
+import { buildWhatsappUrl, copyWhatsappText, formatWhatsappDisplay } from '../lib/whatsapp';
 import { CompassTarget } from './CompassOverlay';
 
 export interface OsmResponderTrackItem {
@@ -138,6 +139,7 @@ export const InteractiveOsmMap: React.FC<InteractiveOsmMapProps> = ({
   const overlaysRef = useRef<L.LayerGroup | null>(null);
   const hasFittedInitialRef = useRef(false);
 
+  const [copiedWaId, setCopiedWaId] = useState<string | null>(null);
   const isPickingRef = useRef(isPickingOnMap);
   const onPickRef = useRef(onPickCoordinate);
   const onSelectMemberRef = useRef(onSelectMember);
@@ -437,7 +439,56 @@ export const InteractiveOsmMap: React.FC<InteractiveOsmMapProps> = ({
             </button>
           </div>
 
-          <div className="mt-2 pt-2 border-t border-neutral-200 dark:border-neutral-800 text-xs space-y-1">
+          <div className="mt-2 pt-2 border-t border-neutral-200 dark:border-neutral-800 text-xs space-y-1.5">
+            {(() => {
+              const waDisplay = formatWhatsappDisplay(selectedMember.phone);
+              const waUrl = buildWhatsappUrl(selectedMember.phone);
+              return (
+                <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/80 dark:bg-emerald-950/40 p-2 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-800 dark:text-emerald-300">
+                      <Phone className="w-3 h-3 shrink-0" />
+                      <span>WhatsApp Terdaftar</span>
+                    </span>
+                    <div className="flex items-center gap-1">
+                      {selectedMember.phone?.trim() && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const ok = await copyWhatsappText(selectedMember.phone);
+                            if (ok) {
+                              setCopiedWaId(selectedMember.id);
+                              setTimeout(() => setCopiedWaId((curr) => (curr === selectedMember.id ? null : curr)), 2000);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 rounded bg-white dark:bg-neutral-900 border border-emerald-200 dark:border-emerald-800 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-300"
+                        >
+                          {copiedWaId === selectedMember.id ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                          <span>{copiedWaId === selectedMember.id ? 'Disalin' : 'Salin'}</span>
+                        </button>
+                      )}
+                      {waUrl && (
+                        <a
+                          href={waUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-emerald-700"
+                        >
+                          <span>WA</span>
+                          <ExternalLink className="w-2.5 h-2.5" />
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                  <div className="font-semibold text-neutral-950 dark:text-white truncate">
+                    {selectedMember.name}
+                  </div>
+                  <div className="font-mono-tabular text-xs font-bold text-emerald-700 dark:text-emerald-300">
+                    {waDisplay}
+                  </div>
+                </div>
+              );
+            })()}
             <div>
               <span className="font-semibold">Rute:</span> {selectedMember.routeName}
             </div>

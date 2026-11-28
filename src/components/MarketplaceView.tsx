@@ -32,6 +32,7 @@ import {
   WalletTransaction,
 } from '../types';
 import { Dictionary, formatCurrencyIDR } from '../i18n/translations';
+import { PullToRefresh } from './PullToRefresh';
 
 interface CartItem {
   productId: string;
@@ -67,6 +68,7 @@ interface MarketplaceViewProps {
   }) => Promise<void>;
   onUpdateOrderStatus: (orderId: string, stage: OrderStage, location: string) => Promise<void>;
   onTopupWallet: (amount: number, method: string) => Promise<void>;
+  onRefresh?: () => Promise<void>;
   t: Dictionary;
 }
 
@@ -155,6 +157,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
   onCheckout,
   onUpdateOrderStatus,
   onTopupWallet,
+  onRefresh,
   t,
 }) => {
   const [subTab, setSubTab] = useState<'shop' | 'sell' | 'track' | 'budget'>('shop');
@@ -489,6 +492,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
   };
 
   return (
+    <PullToRefresh onRefresh={onRefresh}>
     <div className="space-y-6">
       {/* Sub-Navigation & Cart */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-200 dark:border-neutral-800 pb-4">
@@ -1755,5 +1759,6 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
         </button>
       )}
     </div>
+    </PullToRefresh>
   );
 };

@@ -14,15 +14,19 @@ import {
 import {
   AlertTriangle,
   Car,
+  Check,
   CheckCircle2,
   Clock,
   Compass,
+  Copy,
+  ExternalLink,
   Globe,
   Layers,
   Map as MapIcon,
   Mountain,
   Navigation,
   Package,
+  Phone,
   ShieldAlert,
   WifiOff,
   X,
@@ -30,6 +34,7 @@ import {
 import { GpsMapMode, Member, Order, SosAlert } from '../types';
 import { Dictionary } from '../i18n/translations';
 import { estimateEtaMinutes, formatDistance, haversineDistanceKm } from '../lib/geo';
+import { buildWhatsappUrl, copyWhatsappText, formatWhatsappDisplay } from '../lib/whatsapp';
 import { CompassOverlay, CompassTarget } from './CompassOverlay';
 import { InteractiveOsmMap } from './InteractiveOsmMap';
 
@@ -214,6 +219,7 @@ export const LiveGpsMap: React.FC<LiveGpsMapProps> = ({
   const [focusTarget, setFocusTarget] = useState<{ lat: number; lng: number } | null>(null);
   const [mapsFailed, setMapsFailed] = useState(false);
   const [mapMode, setMapMode] = useState<GpsMapMode>('roadmap');
+  const [copiedWaId, setCopiedWaId] = useState<string | null>(null);
 
   const gpsModeOptions: {
     id: GpsMapMode;
@@ -658,7 +664,54 @@ export const LiveGpsMap: React.FC<LiveGpsMapProps> = ({
                     <div className="text-xs text-neutral-600 mt-0.5">
                       {selectedMember.vehicle} ({selectedMember.plateNumber})
                     </div>
-                    <div className="mt-2 pt-2 border-t border-neutral-200 text-xs space-y-1">
+                    <div className="mt-2 pt-2 border-t border-neutral-200 text-xs space-y-1.5">
+                      {(() => {
+                        const waDisplay = formatWhatsappDisplay(selectedMember.phone);
+                        const waUrl = buildWhatsappUrl(selectedMember.phone);
+                        return (
+                          <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-2 space-y-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-800">
+                                <Phone className="w-3 h-3 shrink-0" />
+                                <span>WhatsApp Terdaftar</span>
+                              </span>
+                              <div className="flex items-center gap-1">
+                                {selectedMember.phone?.trim() && (
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      const ok = await copyWhatsappText(selectedMember.phone);
+                                      if (ok) {
+                                        setCopiedWaId(selectedMember.id);
+                                        setTimeout(() => setCopiedWaId((curr) => (curr === selectedMember.id ? null : curr)), 2000);
+                                      }
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-white px-1.5 py-0.5 text-[10px] font-bold text-emerald-800"
+                                  >
+                                    {copiedWaId === selectedMember.id ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                                    <span>{copiedWaId === selectedMember.id ? 'Disalin' : 'Salin'}</span>
+                                  </button>
+                                )}
+                                {waUrl && (
+                                  <a
+                                    href={waUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-emerald-700"
+                                  >
+                                    <span>WA</span>
+                                    <ExternalLink className="w-2.5 h-2.5" />
+                                  </a>
+                                )}
+                              </div>
+                            </div>
+                            <div className="font-bold text-neutral-950">{selectedMember.name}</div>
+                            <div className="font-mono-tabular font-bold text-emerald-700">
+                              {waDisplay}
+                            </div>
+                          </div>
+                        );
+                      })()}
                       <div>
                         <span className="font-semibold">Rute:</span> {selectedMember.routeName}
                       </div>
@@ -906,12 +959,18 @@ export const LiveGpsMap: React.FC<LiveGpsMapProps> = ({
 
           {selectedMember && (
             <div className="relative z-10 rounded-xl border border-neutral-800 bg-neutral-900/95 p-3 text-xs text-white flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <span className="font-mono-tabular font-bold text-amber-400">
-                  {selectedMember.callsign}
-                </span>{' '}
-                · <span className="font-semibold">{selectedMember.name}</span> ·{' '}
-                {selectedMember.routeName} ({selectedMember.speedKmh} km/j)
+              <div className="space-y-0.5">
+                <div>
+                  <span className="font-mono-tabular font-bold text-amber-400">
+                    {selectedMember.callsign}
+                  </span>{' '}
+                  · <span className="font-semibold">{selectedMember.name}</span> ·{' '}
+                  {selectedMember.routeName} ({selectedMember.speedKmh} km/j)
+                </div>
+                <div className="inline-flex items-center gap-1.5 text-emerald-400 font-mono-tabular font-semibold">
+                  <Phone className="w-3 h-3 shrink-0" />
+                  <span>WA: {formatWhatsappDisplay(selectedMember.phone)}</span>
+                </div>
               </div>
               <div className="flex items-center gap-2">
                 <button

@@ -7,6 +7,7 @@ import {
   LogOut,
   MapPin,
   MessageSquare,
+  Phone,
   Radio,
   RefreshCw,
   Settings,
@@ -66,10 +67,13 @@ import {
   rtdbCheckoutOrder,
   rtdbClaimAdmin,
   rtdbCreateProduct,
+  rtdbFetchKplSnapshot,
+  rtdbFetchPublicProducts,
   rtdbLogin,
   rtdbRegister,
   rtdbResolveSos,
   rtdbRespondSos,
+  rtdbRestoreMemberSession,
   rtdbSendChat,
   rtdbSyncIntegration,
   rtdbSyncOfflineQueue,
@@ -83,6 +87,55 @@ import {
   subscribePublicProducts,
   subscribeRtdbConnection,
 } from './lib/firebaseRtdb';
+import { formatWhatsappDisplay } from './lib/whatsapp';
+
+const SAVED_AUTH_SESSION_KEY = 'kpl_saved_auth_session_v1';
+
+interface SavedAuthSession {
+  memberId: string;
+  token: string;
+  memberSnapshot: Member;
+  savedAt: string;
+}
+
+function loadSavedAuthSession(): SavedAuthSession | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(SAVED_AUTH_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SavedAuthSession;
+    if (parsed && parsed.memberId && parsed.token && parsed.memberSnapshot?.id) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function persistAuthSession(member: Member, token: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const payload: SavedAuthSession = {
+      memberId: member.id,
+      token,
+      memberSnapshot: member,
+      savedAt: new Date().toISOString(),
+    };
+    window.localStorage.setItem(SAVED_AUTH_SESSION_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function clearSavedAuthSession(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(SAVED_AUTH_SESSION_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 type NavTab = 'map' | 'market' | 'chat' | 'members' | 'analytics' | 'admin' | 'settings';
 
@@ -114,9 +167,12 @@ export default function App() {
     import.meta.env.VITE_GOOGLE_MAPS_API_KEY || ''
   );
 
-  // Auth token strictly in React memory (never localStorage/sessionStorage)
-  const [authToken, setAuthToken] = useState<string | null>(null);
-  const [currentUser, setCurrentUser] = useState<Member | null>(null);
+  // Persistent login session (restored automatically until user explicitly presses Keluar)
+  const [initialSession] = useState<SavedAuthSession | null>(() => loadSavedAuthSession());
+  const [authToken, setAuthToken] = useState<string | null>(() => initialSession?.token || null);
+  const [currentUser, setCurrentUser] = useState<Member | null>(
+    () => initialSession?.memberSnapshot || null
+  );
   const [adminClaimed, setAdminClaimed] = useState<boolean>(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
@@ -257,6 +313,25 @@ export default function App() {
           setAdminClaimed(rtdbRes.adminClaimed);
           if (!rtdbRes.ok) {
             setInitError(rtdbRes.error);
+          } else {
+            const activeSaved = loadSavedAuthSession();
+            if (activeSaved?.memberId) {
+              try {
+                const restored = await rtdbRestoreMemberSession(activeSaved.memberId);
+                if (!mounted || !loadSavedAuthSession()) return;
+                if (restored) {
+                  setCurrentUser(restored.member);
+                  setAuthToken((prev) => prev || restored.token);
+                  persistAuthSession(restored.member, restored.token);
+                } else {
+                  clearSavedAuthSession();
+                  setCurrentUser(null);
+                  setAuthToken(null);
+                }
+              } catch {
+                // Keep locally cached session when offline/transient network error occurs
+              }
+            }
           }
         }
       } catch (err) {
@@ -319,6 +394,7 @@ export default function App() {
         setSalesSeries(snapshot.salesMonthlySeries);
         if (updatedSelf) {
           setCurrentUser(updatedSelf);
+          persistAuthSession(updatedSelf, authToken);
         }
 
         if (firstEmit) {
@@ -653,6 +729,7 @@ export default function App() {
 
   const handleLogin = async (identifier: string, password: string) => {
     const res = await rtdbLogin(identifier, password);
+    persistAuthSession(res.member, res.token);
     setAuthToken(res.token);
     setCurrentUser(res.member);
     setAuthNotice(null);
@@ -673,6 +750,7 @@ export default function App() {
     emergencyContact: string;
   }) => {
     const res = await rtdbRegister(payload);
+    persistAuthSession(res.member, res.token);
     setAuthToken(res.token);
     setCurrentUser(res.member);
     setAuthNotice(null);
@@ -687,6 +765,7 @@ export default function App() {
       navigator.geolocation.clearWatch(geoWatchIdRef.current);
       geoWatchIdRef.current = null;
     }
+    clearSavedAuthSession();
     setIsSharingGps(false);
     setAuthToken(null);
     setCurrentUser(null);
@@ -714,6 +793,7 @@ export default function App() {
 
   const handleClaimAdmin = async (password: string) => {
     const res = await rtdbClaimAdmin(password);
+    persistAuthSession(res.member, res.token);
     setAuthToken(res.token);
     setCurrentUser(res.member);
     setAdminClaimed(true);
@@ -732,9 +812,41 @@ export default function App() {
     if (!currentUser) return;
     const updated = await rtdbUpdateSelfProfile(currentUser.id, payload);
     setCurrentUser(updated);
+    if (authToken) persistAuthSession(updated, authToken);
     setMembers((prev) => prev.map((m) => (m.id === updated.id ? { ...m, ...updated } : m)));
     pushToast('Profil Diperbarui', 'Data & foto profil anggota berhasil disimpan.', 'info');
   };
+
+  const handlePullRefresh = useCallback(async () => {
+    if (!isOnline) {
+      pushToast('Mode Offline', 'Data menggunakan salinan cache lokal saat offline.', 'sync');
+      return;
+    }
+    if (!currentUser) {
+      const publicProds = await rtdbFetchPublicProducts();
+      setProducts(publicProds);
+      pushToast('Katalog Diperbarui', 'Data produk pasar komunitas telah diperbarui.', 'info');
+      return;
+    }
+    const { snapshot, current } = await rtdbFetchKplSnapshot(currentUser.id, currentUser.role);
+    setRtdbError(null);
+    setAdminClaimed(snapshot.adminClaimed);
+    setMembers(snapshot.members);
+    setSosAlerts(snapshot.sosAlerts);
+    setProducts(snapshot.products);
+    setOrders(snapshot.orders);
+    setTransactions(snapshot.transactions);
+    setChatMessages(snapshot.chatMessages);
+    setDailyLogs(snapshot.dailyLogs);
+    setIntegrations(snapshot.integrations);
+    setSalesSeries(snapshot.salesMonthlySeries);
+    if (current) {
+      setCurrentUser(current);
+      if (authToken) persistAuthSession(current, authToken);
+    }
+    saveOfflineSnapshot(snapshot);
+    pushToast('Data Diperbarui', 'Data komunitas terbaru telah dimuat.', 'info');
+  }, [authToken, currentUser, isOnline, pushToast]);
 
   const handleAdminUpdateMember = async (memberId: string, verified: boolean, role: MemberRole) => {
     if (!currentUser) return;
@@ -943,6 +1055,7 @@ export default function App() {
                 onCheckout={handleCheckout}
                 onUpdateOrderStatus={handleUpdateOrderStatus}
                 onTopupWallet={handleTopupWallet}
+                onRefresh={handlePullRefresh}
                 t={t}
               />
             </main>
@@ -1175,14 +1288,29 @@ export default function App() {
           {/* Account Box */}
           <div className="pt-4 border-t border-neutral-200 dark:border-neutral-800">
             <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
+              <button
+                type="button"
+                onClick={() =>
+                  pushToast(
+                    currentUser.name,
+                    `No. WhatsApp terdaftar: ${formatWhatsappDisplay(currentUser.phone)}`,
+                    'info'
+                  )
+                }
+                title="Tekan untuk melihat nama & nomor WhatsApp terdaftar"
+                className="min-w-0 text-left group"
+              >
                 <div className="font-mono-tabular text-xs font-bold text-red-600 dark:text-red-400">
                   {currentUser.callsign} · {currentUser.role.toUpperCase()}
                 </div>
-                <div className="text-xs font-semibold text-neutral-950 dark:text-white truncate">
+                <div className="text-xs font-semibold text-neutral-950 dark:text-white truncate group-hover:underline">
                   {currentUser.name}
                 </div>
-              </div>
+                <div className="inline-flex items-center gap-1 text-[10px] font-mono-tabular text-emerald-600 dark:text-emerald-400 mt-0.5">
+                  <Phone className="w-2.5 h-2.5 shrink-0" />
+                  <span>{formatWhatsappDisplay(currentUser.phone)}</span>
+                </div>
+              </button>
               <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
@@ -1319,6 +1447,7 @@ export default function App() {
                   onCheckout={handleCheckout}
                   onUpdateOrderStatus={handleUpdateOrderStatus}
                   onTopupWallet={handleTopupWallet}
+                  onRefresh={handlePullRefresh}
                   t={t}
                 />
               )}
@@ -1341,6 +1470,7 @@ export default function App() {
                   members={members}
                   onChatMember={openDirectChatWithMember}
                   onOpenRegister={() => setAuthModalOpen(true)}
+                  onRefresh={handlePullRefresh}
                 />
               )}
 
