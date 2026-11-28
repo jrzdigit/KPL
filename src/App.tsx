@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   CloudOff,
   Compass,
   LogIn,
@@ -7,6 +8,7 @@ import {
   MapPin,
   MessageSquare,
   Radio,
+  RefreshCw,
   Settings,
   ShieldAlert,
   ShieldCheck,
@@ -53,6 +55,8 @@ import { SettingsView } from './components/SettingsView';
 import { AuthModal } from './components/AuthModal';
 import {
   ensureInitialRtdbState,
+  formatFirebaseError,
+  getFirebaseDiagnostics,
   rtdbAddDailyLog,
   rtdbAdminUpdateMember,
   rtdbCheckoutOrder,
@@ -124,9 +128,11 @@ export default function App() {
   const [isSyncing, setIsSyncing] = useState(false);
   const [wsConnected, setWsConnected] = useState(false);
   const [loadingInitial, setLoadingInitial] = useState(true);
+  const [initError, setInitError] = useState<string | null>(null);
+  const [rtdbError, setRtdbError] = useState<string | null>(null);
+  const [initAttempt, setInitAttempt] = useState(0);
 
   const geoWatchIdRef = useRef<number | null>(null);
-  const wsRef = useRef<WebSocket | null>(null);
 
   // Sync dark mode class on <html>
   useEffect(() => {
@@ -147,9 +153,13 @@ export default function App() {
 
   // Generate Web Crypto ECDH P-256 E2EE identity fingerprint on mount
   useEffect(() => {
-    generateIdentityFingerprint().then((res) => {
-      setE2eeFingerprint(res.fingerprint);
-    });
+    generateIdentityFingerprint()
+      .then((res) => {
+        setE2eeFingerprint(res.fingerprint);
+      })
+      .catch(() => {
+        setE2eeFingerprint('E2EE-FALLBACK-256');
+      });
   }, []);
 
   const pushToast = useCallback(
@@ -196,10 +206,15 @@ export default function App() {
   // Initial Firebase RTDB bootstrap + optional server public-config check for Maps key
   useEffect(() => {
     let mounted = true;
+    setLoadingInitial(true);
+    setInitError(null);
+
     const init = async () => {
       try {
-        const [{ adminClaimed: claimed }] = await Promise.all([
-          ensureInitialRtdbState().catch(() => ({ adminClaimed: true })),
+        const [rtdbRes] = await Promise.all([
+          ensureInitialRtdbState()
+            .then((res) => ({ ok: true as const, adminClaimed: res.adminClaimed }))
+            .catch((err) => ({ ok: false as const, error: formatFirebaseError(err), adminClaimed: true })),
           fetch('./api/public-config')
             .then(async (r) => {
               const ct = r.headers.get('content-type') || '';
@@ -213,8 +228,16 @@ export default function App() {
             })
             .catch(() => null),
         ]);
+
         if (mounted) {
-          setAdminClaimed(claimed);
+          setAdminClaimed(rtdbRes.adminClaimed);
+          if (!rtdbRes.ok) {
+            setInitError(rtdbRes.error);
+          }
+        }
+      } catch (err) {
+        if (mounted) {
+          setInitError(formatFirebaseError(err));
         }
       } finally {
         if (mounted) {
@@ -226,7 +249,7 @@ export default function App() {
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [initAttempt]);
 
   // Track live Firebase Realtime Database connection status
   useEffect(() => {
@@ -234,11 +257,19 @@ export default function App() {
       setWsConnected(false);
       return;
     }
-    const unsubConn = subscribeRtdbConnection((connected) => {
-      setWsConnected(connected);
-    });
+    const unsubConn = subscribeRtdbConnection(
+      (connected) => {
+        setWsConnected(connected);
+        if (connected) {
+          setRtdbError(null);
+        }
+      },
+      (err) => {
+        setRtdbError(formatFirebaseError(err));
+      }
+    );
     return () => unsubConn();
-  }, [isOnline]);
+  }, [isOnline, initAttempt]);
 
   // Real-time Firebase Realtime Database listener when authenticated
   const currentUserId = currentUser?.id;
@@ -247,61 +278,69 @@ export default function App() {
     if (!currentUserId || !currentUserRole || !authToken) return;
 
     let firstEmit = true;
-    const unsubData = subscribeKplData(currentUserId, currentUserRole, (snapshot, updatedSelf) => {
-      setAdminClaimed(snapshot.adminClaimed);
-      setMembers(snapshot.members);
-      setSosAlerts(snapshot.sosAlerts);
-      setProducts(snapshot.products);
-      setOrders(snapshot.orders);
-      setTransactions(snapshot.transactions);
-      setChatMessages(snapshot.chatMessages);
-      setDailyLogs(snapshot.dailyLogs);
-      setIntegrations(snapshot.integrations);
-      setSalesSeries(snapshot.salesMonthlySeries);
-      if (updatedSelf) {
-        setCurrentUser(updatedSelf);
-      }
+    const unsubData = subscribeKplData(
+      currentUserId,
+      currentUserRole,
+      (snapshot, updatedSelf) => {
+        setRtdbError(null);
+        setAdminClaimed(snapshot.adminClaimed);
+        setMembers(snapshot.members);
+        setSosAlerts(snapshot.sosAlerts);
+        setProducts(snapshot.products);
+        setOrders(snapshot.orders);
+        setTransactions(snapshot.transactions);
+        setChatMessages(snapshot.chatMessages);
+        setDailyLogs(snapshot.dailyLogs);
+        setIntegrations(snapshot.integrations);
+        setSalesSeries(snapshot.salesMonthlySeries);
+        if (updatedSelf) {
+          setCurrentUser(updatedSelf);
+        }
 
-      if (firstEmit) {
-        knownSosIdsRef.current = new Set(snapshot.sosAlerts.map((s) => s.id));
-        knownOrderStagesRef.current = new Map(snapshot.orders.map((o) => [o.id, o.stage]));
-        firstEmit = false;
-      } else {
-        for (const alert of snapshot.sosAlerts) {
-          if (!knownSosIdsRef.current.has(alert.id) && alert.status !== 'resolved') {
-            knownSosIdsRef.current.add(alert.id);
-            pushToast(
-              `DARURAT SOS · ${alert.callsign}`,
-              `${alert.memberName}: ${alert.message}`,
-              'sos'
-            );
+        if (firstEmit) {
+          knownSosIdsRef.current = new Set(snapshot.sosAlerts.map((s) => s.id));
+          knownOrderStagesRef.current = new Map(snapshot.orders.map((o) => [o.id, o.stage]));
+          firstEmit = false;
+        } else {
+          for (const alert of snapshot.sosAlerts) {
+            if (!knownSosIdsRef.current.has(alert.id) && alert.status !== 'resolved') {
+              knownSosIdsRef.current.add(alert.id);
+              pushToast(
+                `DARURAT SOS · ${alert.callsign}`,
+                `${alert.memberName}: ${alert.message}`,
+                'sos'
+              );
+            }
+          }
+          for (const ord of snapshot.orders) {
+            const prevStage = knownOrderStagesRef.current.get(ord.id);
+            if (!prevStage) {
+              knownOrderStagesRef.current.set(ord.id, ord.stage);
+              pushToast(
+                `Pesanan Baru · ${ord.orderNumber}`,
+                `${ord.buyerName} menyelesaikan pembayaran ${ord.paymentMethod.toUpperCase()}`,
+                'order'
+              );
+            } else if (prevStage !== ord.stage) {
+              knownOrderStagesRef.current.set(ord.id, ord.stage);
+              pushToast(
+                `Update Paket · ${ord.orderNumber}`,
+                `Status paket berubah menjadi: ${ord.stage.toUpperCase()}`,
+                'order'
+              );
+            }
           }
         }
-        for (const ord of snapshot.orders) {
-          const prevStage = knownOrderStagesRef.current.get(ord.id);
-          if (!prevStage) {
-            knownOrderStagesRef.current.set(ord.id, ord.stage);
-            pushToast(
-              `Pesanan Baru · ${ord.orderNumber}`,
-              `${ord.buyerName} menyelesaikan pembayaran ${ord.paymentMethod.toUpperCase()}`,
-              'order'
-            );
-          } else if (prevStage !== ord.stage) {
-            knownOrderStagesRef.current.set(ord.id, ord.stage);
-            pushToast(
-              `Update Paket · ${ord.orderNumber}`,
-              `Status paket berubah menjadi: ${ord.stage.toUpperCase()}`,
-              'order'
-            );
-          }
-        }
-      }
 
-      saveOfflineSnapshot(snapshot);
-    });
+        saveOfflineSnapshot(snapshot);
+      },
+      (err) => {
+        setRtdbError(formatFirebaseError(err));
+      }
+    );
 
     return () => unsubData();
-  }, [currentUserId, currentUserRole, authToken, pushToast]);
+  }, [currentUserId, currentUserRole, authToken, pushToast, initAttempt]);
 
   // Fallback to cached snapshot only if starting offline
   useEffect(() => {
@@ -639,6 +678,9 @@ export default function App() {
 
   const mobileSideItems = navItems.filter((item) => item.id !== 'admin');
 
+  const activeDbError = initError || rtdbError;
+  const firebaseDiag = useMemo(() => getFirebaseDiagnostics(), [initAttempt, isOnline]);
+
   if (!currentUser) {
     return (
       <div className="min-h-screen bg-neutral-50 text-[#09090B] dark:bg-[#09090B] dark:text-white flex flex-col">
@@ -659,6 +701,45 @@ export default function App() {
           </div>
         )}
 
+        {activeDbError && !loadingInitial && (
+          <div className="bg-red-50 dark:bg-red-950/70 border-b border-red-200 dark:border-red-900 px-4 py-3 text-xs text-red-900 dark:text-red-200">
+            <div className="max-w-xl mx-auto flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-[#EF1010] shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <div className="font-bold">Gangguan Inisialisasi Firebase Realtime Database</div>
+                  <p className="leading-relaxed">{activeDbError}</p>
+                  <div className="text-[11px] opacity-80 font-mono-tabular">
+                    Host: {firebaseDiag.databaseHost} · Proyek: {firebaseDiag.projectId} · Jaringan:{' '}
+                    {isOnline ? 'Online' : 'Offline'}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setInitAttempt((n) => n + 1)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#EF1010] px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-red-700"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Coba Lagi</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInitError(null);
+                    setRtdbError(null);
+                  }}
+                  aria-label="Tutup peringatan"
+                  className="p-1 rounded-lg hover:bg-red-200/50 dark:hover:bg-red-900/50"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {loadingInitial ? (
           <div className="flex-1 flex flex-col items-center justify-center p-6 text-center gap-3">
             <img
@@ -669,7 +750,7 @@ export default function App() {
             <div className="font-display text-base font-extrabold text-neutral-900 dark:text-[#FFE600]">
               Kordinasi Pantauan Lintas
             </div>
-            <p className="text-xs text-neutral-500">Memuat jaringan pantauan komunitas...</p>
+            <p className="text-xs text-neutral-500">Menghubungkan jaringan Firebase Realtime Database...</p>
           </div>
         ) : (
           <AuthModal
@@ -928,6 +1009,48 @@ export default function App() {
                   Mode Offline Aktif — Data cache ditampilkan dan perubahan Anda masuk antrean sinkronisasi awan ({offlineQueue.length}).
                 </span>
               </span>
+            </div>
+          )}
+
+          {/* Firebase RTDB Connection / Permission Diagnostic Banner */}
+          {activeDbError && (
+            <div
+              className={`${
+                activeTab === 'map' ? 'm-2' : ''
+              } rounded-xl border border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/60 px-4 py-3 flex items-start justify-between gap-3 text-xs text-red-900 dark:text-red-200`}
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-[#EF1010] shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <div className="font-bold">Sinkronisasi Firebase RTDB Terkendala</div>
+                  <p>{activeDbError}</p>
+                  <div className="text-[11px] opacity-80 font-mono-tabular">
+                    Host: {firebaseDiag.databaseHost} · Status:{' '}
+                    {wsConnected ? 'Terhubung' : 'Terputus'}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setInitAttempt((n) => n + 1)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#EF1010] px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-red-700"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Coba Lagi</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInitError(null);
+                    setRtdbError(null);
+                  }}
+                  aria-label="Tutup peringatan"
+                  className="p-1 rounded-lg hover:bg-red-200/50 dark:hover:bg-red-900/50"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
           )}
 

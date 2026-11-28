@@ -1,4 +1,4 @@
-import { FirebaseApp, getApp, getApps, initializeApp } from 'firebase/app';
+import { FirebaseApp, getApps, initializeApp } from 'firebase/app';
 import { Database, get, getDatabase, onValue, ref, runTransaction, set, update } from 'firebase/database';
 import {
   ChatMessage,
@@ -74,18 +74,85 @@ export interface KplSnapshot {
   salesMonthlySeries: { month: string; revenue: number; orders: number; trips: number }[];
 }
 
+const FIREBASE_APP_NAME = 'kpl-rtdb';
+const RTDB_INIT_TIMEOUT_MS = 6500;
+
 let cachedApp: FirebaseApp | null = null;
 let cachedDb: Database | null = null;
+let pendingInitPromise: Promise<{ adminClaimed: boolean }> | null = null;
+
+function resolveFirebaseConfig() {
+  const winCfg = typeof window !== 'undefined' ? window.firebaseConfig : undefined;
+  const config = winCfg && winCfg.databaseURL && winCfg.apiKey ? winCfg : DEFAULT_FIREBASE_CONFIG;
+  if (!config.databaseURL || !config.databaseURL.startsWith('https://')) {
+    throw new Error('Konfigurasi Firebase databaseURL tidak valid atau kosong.');
+  }
+  if (!config.apiKey) {
+    throw new Error('Konfigurasi Firebase apiKey tidak ditemukan.');
+  }
+  return config;
+}
+
+export function getFirebaseDiagnostics(): {
+  projectId: string;
+  databaseHost: string;
+  hasWindowConfig: boolean;
+  isSecureContext: boolean;
+  hasWebCrypto: boolean;
+  online: boolean;
+} {
+  const winCfg = typeof window !== 'undefined' ? window.firebaseConfig : undefined;
+  const effective = winCfg?.databaseURL ? winCfg : DEFAULT_FIREBASE_CONFIG;
+  let databaseHost = effective.databaseURL || '-';
+  try {
+    databaseHost = new URL(effective.databaseURL).host;
+  } catch {
+    // keep raw string
+  }
+  return {
+    projectId: effective.projectId || '-',
+    databaseHost,
+    hasWindowConfig: Boolean(winCfg?.databaseURL && winCfg?.apiKey),
+    isSecureContext: typeof window !== 'undefined' ? Boolean(window.isSecureContext) : true,
+    hasWebCrypto: typeof window !== 'undefined' ? Boolean(window.crypto?.subtle) : false,
+    online: typeof navigator !== 'undefined' ? navigator.onLine : true,
+  };
+}
+
+export function formatFirebaseError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || 'Kesalahan tidak diketahui');
+  const lower = raw.toLowerCase();
+  if (lower.includes('permission_denied') || lower.includes('permission denied')) {
+    return 'Akses Firebase RTDB ditolak (PERMISSION_DENIED). Periksa Rules Firebase Realtime Database agar mengizinkan baca/tulis pada node /kpl.';
+  }
+  if (lower.includes('timeout') || lower.includes('network') || lower.includes('offline')) {
+    return 'Koneksi ke Firebase Realtime Database timeout atau jaringan terputus. Periksa koneksi internet Anda.';
+  }
+  if (lower.includes('databaseurl') || lower.includes('invalid url') || lower.includes('no firebase app')) {
+    return `Konfigurasi Firebase RTDB bermasalah: ${raw}`;
+  }
+  return raw;
+}
 
 export function getFirebaseDb(): Database {
   if (cachedDb) return cachedDb;
-  const config =
-    typeof window !== 'undefined' && window.firebaseConfig?.databaseURL
-      ? window.firebaseConfig
-      : DEFAULT_FIREBASE_CONFIG;
-  cachedApp = getApps().length > 0 ? getApp() : initializeApp(config);
-  cachedDb = getDatabase(cachedApp);
+  const config = resolveFirebaseConfig();
+  const existing = getApps().find((a) => a.name === FIREBASE_APP_NAME);
+  cachedApp = existing || initializeApp(config, FIREBASE_APP_NAME);
+  cachedDb = getDatabase(cachedApp, config.databaseURL);
   return cachedDb;
+}
+
+async function withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(timeoutMessage)), ms);
+  });
+  try {
+    return await Promise.race([promise, timeoutPromise]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -104,6 +171,11 @@ function hexToBytes(hex: string): Uint8Array {
 }
 
 async function hashPasswordPbkdf2(password: string, fixedSaltHex?: string): Promise<string> {
+  if (typeof window === 'undefined' || !window.crypto?.subtle || !window.crypto?.getRandomValues) {
+    throw new Error(
+      'Web Crypto API tidak tersedia di browser ini. Pastikan aplikasi dibuka melalui HTTPS atau localhost.'
+    );
+  }
   const saltBytes = fixedSaltHex
     ? hexToBytes(fixedSaltHex)
     : window.crypto.getRandomValues(new Uint8Array(16));
@@ -186,111 +258,165 @@ function isSafeExternalUrl(rawUrl: string): boolean {
 }
 
 export async function ensureInitialRtdbState(): Promise<{ adminClaimed: boolean }> {
-  const db = getFirebaseDb();
-  const authSnap = await get(ref(db, 'kpl/auth'));
-  const membersSnap = await get(ref(db, 'kpl/members'));
+  if (pendingInitPromise) return pendingInitPromise;
 
-  if (!authSnap.exists() || !membersSnap.exists()) {
-    const nowIso = new Date().toISOString();
-    const initialAdmin: Member & { username: string } = {
-      id: 'mem-101',
-      name: 'Jaka Oktorian',
-      username: DEFAULT_ADMIN_USERNAME,
-      callsign: 'KPL-001',
-      email: `${DEFAULT_ADMIN_USERNAME}@pantauanlintas.id`,
-      phone: '+62 811-2340-881',
-      korwil: 'Jabodetabek',
-      vehicle: 'Toyota Fortuner 4x4',
-      plateNumber: 'B 1842 KPL',
-      role: 'admin',
-      verified: true,
-      tripStatus: 'standby',
-      lat: -6.2088,
-      lng: 106.8456,
-      speedKmh: 0,
-      heading: 90,
-      routeName: 'Posko Pusat Jakarta',
-      destination: 'Jakarta Pusat',
-      batteryPct: 100,
-      lastUpdated: nowIso,
-      walletBalance: 0,
-      monthlyBudgetLimit: 5000000,
-      emergencyContact: '+62 812-8800-112',
-      avatarUrl: '',
-    };
+  pendingInitPromise = (async () => {
+    const db = getFirebaseDb();
+    const rootSnap = await withTimeout(
+      get(ref(db, 'kpl')),
+      RTDB_INIT_TIMEOUT_MS,
+      'Timeout saat menghubungi Firebase Realtime Database (/kpl).'
+    );
+    const rootVal = (rootSnap.val() || {}) as Record<string, any>;
+    const hasAuth = Boolean(rootVal.auth && typeof rootVal.auth === 'object');
+    const hasMembers = Boolean(rootVal.members && Object.keys(rootVal.members).length > 0);
+    const hasIntegrations = Boolean(
+      rootVal.integrations && Object.keys(rootVal.integrations).length > 0
+    );
 
-    const initialIntegrations: Record<string, ThirdPartyIntegration> = {
-      'int-tokopedia': {
-        id: 'int-tokopedia',
-        name: 'Sinkronisasi Inventaris Marketplace',
-        type: 'marketplace_sync',
-        provider: 'Tokopedia & Shopee Seller API',
-        endpointUrl: 'https://api.partner-marketplace.example/v2/inventory/sync',
-        enabled: true,
-        lastSyncAt: '',
-        lastStatus: 'pending',
-        syncedRecords: 0,
-      },
-      'int-payment': {
-        id: 'int-payment',
-        name: 'Gateway Pembayaran Instan (QRIS / VA)',
-        type: 'payment_gateway',
-        provider: 'Midtrans / Xendit Snap API',
-        endpointUrl: 'https://api.payment-gateway.example/v1/charges',
-        enabled: true,
-        lastSyncAt: '',
-        lastStatus: 'pending',
-        syncedRecords: 0,
-      },
-      'int-cloud': {
-        id: 'int-cloud',
-        name: 'Sinkronisasi Awan & Cadangan Data',
-        type: 'cloud_backup',
-        provider: 'KPL Cloud Sync Engine',
-        endpointUrl: 'https://cloud.pantauanlintas.example/v1/snapshots',
-        enabled: true,
-        lastSyncAt: '',
-        lastStatus: 'pending',
-        syncedRecords: 0,
-      },
-    };
+    if (!hasAuth || !hasMembers || !hasIntegrations) {
+      const nowIso = new Date().toISOString();
+      const patch: Record<string, unknown> = {};
 
-    await set(ref(db, 'kpl'), {
-      meta: { initialized: true, initializedAt: nowIso },
-      auth: {
-        adminClaimed: true,
-        adminUsername: DEFAULT_ADMIN_USERNAME,
-        adminPasswordHash: DEFAULT_ADMIN_VERIFIER,
-      },
-      members: {
-        'mem-101': initialAdmin,
-      },
-      integrations: initialIntegrations,
-    });
-    return { adminClaimed: true };
+      if (!rootVal.meta) {
+        patch.meta = { initialized: true, initializedAt: nowIso };
+      }
+
+      if (!hasAuth) {
+        patch.auth = {
+          adminClaimed: true,
+          adminUsername: DEFAULT_ADMIN_USERNAME,
+          adminPasswordHash: DEFAULT_ADMIN_VERIFIER,
+        };
+      }
+
+      if (!hasMembers) {
+        const initialAdmin: Member & { username: string } = {
+          id: 'mem-101',
+          name: 'Jaka Oktorian',
+          username: DEFAULT_ADMIN_USERNAME,
+          callsign: 'KPL-001',
+          email: `${DEFAULT_ADMIN_USERNAME}@pantauanlintas.id`,
+          phone: '+62 811-2340-881',
+          korwil: 'Jabodetabek',
+          vehicle: 'Toyota Fortuner 4x4',
+          plateNumber: 'B 1842 KPL',
+          role: 'admin',
+          verified: true,
+          tripStatus: 'standby',
+          lat: -6.2088,
+          lng: 106.8456,
+          speedKmh: 0,
+          heading: 90,
+          routeName: 'Posko Pusat Jakarta',
+          destination: 'Jakarta Pusat',
+          batteryPct: 100,
+          lastUpdated: nowIso,
+          walletBalance: 0,
+          monthlyBudgetLimit: 5000000,
+          emergencyContact: '+62 812-8800-112',
+          avatarUrl: '',
+        };
+        patch['members/mem-101'] = initialAdmin;
+      }
+
+      if (!hasIntegrations) {
+        patch.integrations = {
+          'int-tokopedia': {
+            id: 'int-tokopedia',
+            name: 'Sinkronisasi Inventaris Marketplace',
+            type: 'marketplace_sync',
+            provider: 'Tokopedia & Shopee Seller API',
+            endpointUrl: 'https://api.partner-marketplace.example/v2/inventory/sync',
+            enabled: true,
+            lastSyncAt: '',
+            lastStatus: 'pending',
+            syncedRecords: 0,
+          },
+          'int-payment': {
+            id: 'int-payment',
+            name: 'Gateway Pembayaran Instan (QRIS / VA)',
+            type: 'payment_gateway',
+            provider: 'Midtrans / Xendit Snap API',
+            endpointUrl: 'https://api.payment-gateway.example/v1/charges',
+            enabled: true,
+            lastSyncAt: '',
+            lastStatus: 'pending',
+            syncedRecords: 0,
+          },
+          'int-cloud': {
+            id: 'int-cloud',
+            name: 'Sinkronisasi Awan & Cadangan Data',
+            type: 'cloud_backup',
+            provider: 'KPL Cloud Sync Engine',
+            endpointUrl: 'https://cloud.pantauanlintas.example/v1/snapshots',
+            enabled: true,
+            lastSyncAt: '',
+            lastStatus: 'pending',
+            syncedRecords: 0,
+          },
+        } satisfies Record<string, ThirdPartyIntegration>;
+      }
+
+      await withTimeout(
+        update(ref(db, 'kpl'), patch),
+        RTDB_INIT_TIMEOUT_MS,
+        'Timeout saat menyimpan konfigurasi awal Firebase RTDB.'
+      );
+
+      if (!hasAuth) {
+        return { adminClaimed: true };
+      }
+    }
+
+    const authVal = (rootVal.auth || {}) as Partial<RtdbAuthNode>;
+    return { adminClaimed: Boolean(authVal.adminClaimed ?? true) };
+  })();
+
+  try {
+    return await pendingInitPromise;
+  } finally {
+    pendingInitPromise = null;
   }
-
-  const authVal = authSnap.val() as Partial<RtdbAuthNode> | null;
-  return { adminClaimed: Boolean(authVal?.adminClaimed ?? true) };
 }
 
-export function subscribeRtdbConnection(onChange: (connected: boolean) => void): () => void {
-  const db = getFirebaseDb();
-  const connRef = ref(db, '.info/connected');
-  return onValue(connRef, (snap) => {
-    onChange(Boolean(snap.val()));
-  });
+export function subscribeRtdbConnection(
+  onChange: (connected: boolean) => void,
+  onError?: (err: Error) => void
+): () => void {
+  try {
+    const db = getFirebaseDb();
+    const connRef = ref(db, '.info/connected');
+    return onValue(
+      connRef,
+      (snap) => {
+        onChange(Boolean(snap.val()));
+      },
+      (err) => {
+        onChange(false);
+        onError?.(err);
+      }
+    );
+  } catch (err) {
+    onChange(false);
+    onError?.(err instanceof Error ? err : new Error(String(err)));
+    return () => {};
+  }
 }
 
 export function subscribeKplData(
   userId: string,
   userRole: MemberRole,
-  onData: (snapshot: KplSnapshot, updatedCurrentUser?: Member) => void
+  onData: (snapshot: KplSnapshot, updatedCurrentUser?: Member) => void,
+  onError?: (err: Error) => void
 ): () => void {
-  const db = getFirebaseDb();
-  const kplRef = ref(db, 'kpl');
+  try {
+    const db = getFirebaseDb();
+    const kplRef = ref(db, 'kpl');
 
-  return onValue(kplRef, (snap) => {
+    return onValue(
+      kplRef,
+      (snap) => {
     const raw = (snap.val() || {}) as Record<string, any>;
     const authVal = (raw.auth || {}) as Partial<RtdbAuthNode>;
 
@@ -347,23 +473,31 @@ export function subscribeKplData(
       trips: number;
     }>(raw.salesMonthlySeries);
 
-    const current = members.find((m) => m.id === userId);
-    onData(
-      {
-        adminClaimed: Boolean(authVal.adminClaimed ?? true),
-        members,
-        sosAlerts,
-        products,
-        orders,
-        transactions,
-        chatMessages,
-        dailyLogs,
-        integrations,
-        salesMonthlySeries,
+      const current = members.find((m) => m.id === userId);
+      onData(
+        {
+          adminClaimed: Boolean(authVal.adminClaimed ?? true),
+          members,
+          sosAlerts,
+          products,
+          orders,
+          transactions,
+          chatMessages,
+          dailyLogs,
+          integrations,
+          salesMonthlySeries,
+        },
+        current
+      );
       },
-      current
+      (err) => {
+        onError?.(err);
+      }
     );
-  });
+  } catch (err) {
+    onError?.(err instanceof Error ? err : new Error(String(err)));
+    return () => {};
+  }
 }
 
 export async function rtdbLogin(

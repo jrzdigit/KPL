@@ -21,6 +21,8 @@ interface AuthModalProps {
   onClaimAdmin: (password: string) => Promise<void>;
 }
 
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
 export const AuthModal: React.FC<AuthModalProps> = ({
   open,
   asPage = false,
@@ -42,9 +44,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [plateNumber, setPlateNumber] = useState('');
   const [phone, setPhone] = useState('');
   const [emergencyContact, setEmergencyContact] = useState('');
+  const [emailTouched, setEmailTouched] = useState(false);
+  const [passwordTouched, setPasswordTouched] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [popupError, setPopupError] = useState<string | null>(null);
+
+  const trimmedEmail = email.trim();
+  const isEmailValid = EMAIL_REGEX.test(trimmedEmail);
+  const isPasswordValid = password.length >= 6;
+  const showEmailError = (emailTouched || trimmedEmail.length > 0) && !isEmailValid;
+  const showPasswordError = (passwordTouched || password.length > 0) && !isPasswordValid;
 
   useEffect(() => {
     if (open) {
@@ -52,6 +62,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setPopupMode(null);
       setError(null);
       setPopupError(null);
+      setEmailTouched(false);
+      setPasswordTouched(false);
     }
   }, [open, asPage, defaultMode]);
 
@@ -78,12 +90,30 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   ) => {
     e.preventDefault();
     setErr(null);
+
+    if (activeAction === 'register') {
+      setEmailTouched(true);
+      setPasswordTouched(true);
+      if (!isEmailValid) {
+        setErr('Format email tidak valid. Gunakan format seperti nama@domain.com.');
+        return;
+      }
+      if (!isPasswordValid) {
+        setErr('Kata sandi minimal harus 6 karakter.');
+        return;
+      }
+    } else if (!isPasswordValid) {
+      setPasswordTouched(true);
+      setErr('Kata sandi Admin minimal harus 6 karakter.');
+      return;
+    }
+
     setLoading(true);
     try {
       if (activeAction === 'register') {
         await onRegister({
           name,
-          email,
+          email: trimmedEmail,
           password,
           korwil,
           vehicle,
@@ -157,25 +187,59 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           className="w-full rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-950 px-3 py-2.5 text-sm text-neutral-950 dark:text-white"
         />
       </div>
-      <input
-        type="email"
-        required
-        autoComplete="email"
-        value={email}
-        onChange={(e) => setEmail(e.target.value)}
-        placeholder="Email Anggota (mis. andi@pantauanlintas.id)"
-        className="w-full rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-950 px-3 py-2.5 text-sm text-neutral-950 dark:text-white"
-      />
-      <input
-        type="password"
-        required
-        minLength={6}
-        autoComplete="new-password"
-        value={password}
-        onChange={(e) => setPassword(e.target.value)}
-        placeholder="Kata Sandi (min. 6 karakter)"
-        className="w-full rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-950 px-3 py-2.5 text-sm text-neutral-950 dark:text-white"
-      />
+      <div>
+        <input
+          type="email"
+          required
+          autoComplete="email"
+          aria-invalid={showEmailError}
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          onBlur={() => setEmailTouched(true)}
+          placeholder="Email Anggota (mis. andi@pantauanlintas.id)"
+          className={`w-full rounded-xl border bg-neutral-50 dark:bg-neutral-950 px-3 py-2.5 text-sm text-neutral-950 dark:text-white ${
+            showEmailError
+              ? 'border-[#EF1010] focus:outline-none focus:ring-1 focus:ring-[#EF1010]'
+              : isEmailValid
+              ? 'border-emerald-500 dark:border-emerald-600'
+              : 'border-neutral-200 dark:border-neutral-700'
+          }`}
+        />
+        {showEmailError && (
+          <p className="mt-1 text-[11px] font-medium text-[#EF1010]">
+            Masukkan format email yang valid (contoh: nama@domain.com).
+          </p>
+        )}
+      </div>
+      <div>
+        <input
+          type="password"
+          required
+          minLength={6}
+          autoComplete="new-password"
+          aria-invalid={showPasswordError}
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          onBlur={() => setPasswordTouched(true)}
+          placeholder="Kata Sandi (min. 6 karakter)"
+          className={`w-full rounded-xl border bg-neutral-50 dark:bg-neutral-950 px-3 py-2.5 text-sm text-neutral-950 dark:text-white ${
+            showPasswordError
+              ? 'border-[#EF1010] focus:outline-none focus:ring-1 focus:ring-[#EF1010]'
+              : isPasswordValid
+              ? 'border-emerald-500 dark:border-emerald-600'
+              : 'border-neutral-200 dark:border-neutral-700'
+          }`}
+        />
+        {showPasswordError ? (
+          <p className="mt-1 text-[11px] font-medium text-[#EF1010]">
+            Kata sandi minimal 6 karakter ({password.length}/6).
+          </p>
+        ) : password.length > 0 ? (
+          <p className="mt-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+            Kata sandi memenuhi batas minimal 6 karakter.
+          </p>
+        ) : null}
+      </div>
     </>
   );
 
@@ -238,6 +302,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   type="button"
                   onClick={() => {
                     setPopupError(null);
+                    setEmailTouched(false);
+                    setPasswordTouched(false);
                     setPopupMode('register');
                   }}
                   className="font-bold text-red-600 dark:text-[#FFE600] hover:underline"
@@ -251,6 +317,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     type="button"
                     onClick={() => {
                       setPopupError(null);
+                      setPasswordTouched(false);
                       setPopupMode('claim');
                     }}
                     className="inline-flex items-center gap-1 text-[11px] font-semibold text-neutral-500 hover:text-red-600 dark:hover:text-[#FFE600]"
@@ -320,8 +387,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
                   <button
                     type="submit"
-                    disabled={loading}
-                    className="w-full flex items-center justify-center gap-2 rounded-xl bg-[#EF1010] py-3 text-sm font-bold text-white hover:bg-red-700 transition-colors disabled:opacity-50"
+                    disabled={
+                      loading ||
+                      (popupMode === 'register'
+                        ? !isEmailValid || !isPasswordValid
+                        : !isPasswordValid)
+                    }
+                    className="w-full flex items-center justify-center gap-2 rounded-xl bg-[#EF1010] py-3 text-sm font-bold text-white hover:bg-red-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     {popupMode === 'register' ? (
                       <UserPlus className="w-4 h-4" />
@@ -491,8 +563,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               )}
               <button
                 type="submit"
-                disabled={loading}
-                className="w-full rounded-xl bg-[#EF1010] py-3 text-sm font-bold text-white hover:bg-red-700 transition-colors disabled:opacity-50"
+                disabled={
+                  loading ||
+                  (mode === 'register' ? !isEmailValid || !isPasswordValid : !isPasswordValid)
+                }
+                className="w-full rounded-xl bg-[#EF1010] py-3 text-sm font-bold text-white hover:bg-red-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {loading
                   ? 'Memproses...'
