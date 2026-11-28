@@ -115,6 +115,62 @@ export default defineConfig(() => {
           }
         },
       },
+      {
+        name: 'disable-hmr-client-stub',
+        apply: 'serve',
+        configureServer(server) {
+          if (process.env.DISABLE_HMR !== 'true') return;
+          server.middlewares.use((req, res, next) => {
+            if (req.url === '/@vite/client' || req.url?.startsWith('/@vite/client?')) {
+              res.statusCode = 200;
+              res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+              res.setHeader('Cache-Control', 'no-cache');
+              res.end(`
+const sheetsMap = new Map();
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    style.textContent = content;
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  } else if (style.textContent !== content) {
+    style.textContent = content;
+  }
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    style.remove();
+    sheetsMap.delete(id);
+  }
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export function injectQuery(url) {
+  return url;
+}
+export class ErrorOverlay extends HTMLElement {}
+`);
+              return;
+            }
+            next();
+          });
+        },
+      },
     ],
     resolve: {
       alias: {

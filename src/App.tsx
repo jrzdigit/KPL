@@ -215,18 +215,20 @@ export default function App() {
           ensureInitialRtdbState()
             .then((res) => ({ ok: true as const, adminClaimed: res.adminClaimed }))
             .catch((err) => ({ ok: false as const, error: formatFirebaseError(err), adminClaimed: true })),
-          fetch('./api/public-config')
-            .then(async (r) => {
-              const ct = r.headers.get('content-type') || '';
-              if (!r.ok || !ct.includes('application/json')) return null;
-              return r.json();
-            })
-            .then((cfg) => {
-              if (mounted && cfg?.mapsApiKey) {
-                setMapsApiKey(cfg.mapsApiKey);
-              }
-            })
-            .catch(() => null),
+          typeof window !== 'undefined' && window.location.hostname.endsWith('github.io')
+            ? Promise.resolve(null)
+            : fetch('./api/public-config')
+                .then(async (r) => {
+                  const ct = r.headers.get('content-type') || '';
+                  if (!r.ok || !ct.includes('application/json')) return null;
+                  return r.json();
+                })
+                .then((cfg) => {
+                  if (mounted && cfg?.mapsApiKey) {
+                    setMapsApiKey(cfg.mapsApiKey);
+                  }
+                })
+                .catch(() => null),
         ]);
 
         if (mounted) {
